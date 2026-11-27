@@ -213,7 +213,7 @@ const DEFAULT_PHRASES = [
   'Home straight. Possibly. Keep going anyway.',
   'You are doing amazing. That is not a script. Well, it is.',
 ];
-const DEFAULT_SETTINGS = { voiceURI: '', rate: 1, volume: 1, countdown: true, announce: 'elapsed', voiceStart: true, voiceCommands: true, keepMicOpen: true, micDebug: true, phrases: DEFAULT_PHRASES };
+const DEFAULT_SETTINGS = { voiceURI: '', rate: 1, volume: 1, countdown: true, announce: 'elapsed', voiceStart: true, voiceCommands: true, keepMicOpen: true, refreshMic: true, micDebug: true, phrases: DEFAULT_PHRASES };
 
 function cleanPhrases(list) {
   return (Array.isArray(list) ? list : []).map(s => String(s).trim()).filter(Boolean);
@@ -407,7 +407,7 @@ const Speech = {
       this.live.delete(u);
       this.finishers.delete(finish);
       this.pending = Math.max(0, this.pending - 1);
-      if (this.pending === 0) this.quietUntil = performance.now() + 700;
+      if (this.pending === 0) this.quietUntil = performance.now() + 900;
       if (onDone) onDone();
       if (this.pending === 0) this.scheduleIdle();
     };
@@ -425,7 +425,7 @@ const Speech = {
   /** When speech has finished, give the speaker a moment to go quiet, then let the mic back on. */
   scheduleIdle() {
     clearTimeout(this.idleTimer);
-    this.idleTimer = setTimeout(syncListening, 450);
+    this.idleTimer = setTimeout(afterSpeech, 450);
   },
 
   cancel() {
@@ -473,6 +473,20 @@ function wantListening() {
   if (Speech.pending > 0 && !Listener.keepRunning()) return false;
   return allowedCommands().length > 0;
 }
+/** After the app has spoken: on iOS, speech output appears to leave mic capture dead, so
+    (in keep-mic mode) release and re-open the mic and start a fresh recogniser. */
+let refreshToken = 0;
+async function afterSpeech() {
+  if (Listener.keepRunning() && store.settings.refreshMic && isActive()) {
+    const token = ++refreshToken;
+    Listener.log('refresh');
+    Listener.stop();
+    await MicKeeper.reopen();
+    if (token !== refreshToken) return;
+  }
+  syncListening();
+}
+
 function syncListening() {
   if (wantListening()) Listener.start(); else Listener.stop();
 }
@@ -483,25 +497,62 @@ function syncListening() {
    Opening it from the "Begin session" tap also makes the permission prompt appear up front. */
 const MicKeeper = {
   stream: null,
+  ctx: null,           // AudioContext for the level meter (diagnostics)
+  analyser: null,
+  source: null,
+  buf: null,
   wanted() {
     const s = store.settings;
     return !!SR && !!s.keepMicOpen && (s.voiceStart || s.voiceCommands) &&
       !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
   },
   isLive() { return !!this.stream && this.stream.getAudioTracks().some(t => t.readyState === 'live'); },
+  /** Call from a tap: an AudioContext can only start after a user gesture on iOS. */
+  primeMeter() {
+    if (!store.settings.micDebug || this.ctx) return;
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    try { this.ctx = new AC(); this.ctx.resume && this.ctx.resume(); } catch (e) { this.ctx = null; }
+  },
+  connectMeter() {
+    if (!this.ctx || !this.stream) return;
+    try {
+      if (this.source) this.source.disconnect();
+      this.source = this.ctx.createMediaStreamSource(this.stream);
+      this.analyser = this.ctx.createAnalyser();
+      this.analyser.fftSize = 512;
+      this.buf = new Float32Array(this.analyser.fftSize);
+      this.source.connect(this.analyser);   // not connected to the speakers
+    } catch (e) { this.analyser = null; }
+  },
+  /** 0..1 loudness of what the mic stream is picking up (diagnostics only). */
+  level() {
+    if (!this.analyser || !this.isLive()) return 0;
+    this.analyser.getFloatTimeDomainData(this.buf);
+    let sum = 0;
+    for (let i = 0; i < this.buf.length; i++) sum += this.buf[i] * this.buf[i];
+    return Math.min(1, Math.sqrt(sum / this.buf.length) * 6);
+  },
   async open() {
     if (!this.wanted()) return true;
     if (this.isLive()) return true;
     this.close();
     try {
       this.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      this.connectMeter();
       return true;
     } catch (e) {
       this.stream = null;
       return false;
     }
   },
+  /** Release and re-acquire the mic – resets iOS's audio capture after speech output. */
+  async reopen() {
+    this.close();
+    return this.open();
+  },
   close() {
+    if (this.source) { try { this.source.disconnect(); } catch (e) {} this.source = null; }
     if (this.stream) this.stream.getTracks().forEach(t => t.stop());
     this.stream = null;
   },
@@ -519,12 +570,17 @@ const Listener = {
   abortedAt: 0,
   restarts: 0,
   events: [],          // recent recogniser events, shown in the diagnostics line
+  results: 0,          // result events received (diagnostics)
+  ignored: 0,          // result events ignored because the app was talking
+  raw: '',             // latest raw transcript from iOS (diagnostics)
+  lastCmd: '',
+  lastCmdAt: 0,
   status: '',
 
   available() { return !!SR && !this.blocked; },
 
   /** Keep one recognition session running through speech instead of stopping it. */
-  keepRunning() { return MicKeeper.wanted() && MicKeeper.isLive(); },
+  keepRunning() { return MicKeeper.wanted() && (MicKeeper.isLive() || refreshToken > 0); },
 
   log(ev) {
     this.events.push(ev);
@@ -558,7 +614,8 @@ const Listener = {
     r.maxAlternatives = 3;
     const mine = () => this.rec === r;
     let heardSomething = false;
-    const consumed = {};   // result index -> words already handled or ignored
+    const base = {};   // result index -> words already handled/ignored (our own voice, past commands)
+    const words = t => t.toLowerCase().replace(/[^\p{L}\p{N}\s']/gu, ' ').split(/\s+/).filter(Boolean);
 
     r.onstart = () => { if (!mine()) return; this.live = true; this.log('start'); };
     r.onaudiostart = () => { if (!mine()) return; this.live = true; this.log('audio'); };
@@ -566,27 +623,36 @@ const Listener = {
     r.onspeechstart = () => { if (mine()) this.log('speech'); };
     r.onresult = (e) => {
       if (!mine() || !this.wanted) return;
+      this.results++;
       if (!heardSomething) { heardSomething = true; this.log('result'); }
+      const last = e.results[e.results.length - 1];
+      this.raw = last ? last[0].transcript.trim() : '';
       const ignoring = Speech.isBusy();
       const texts = [];
       let fresh = '';
       for (let i = e.resultIndex; i < e.results.length; i++) {
         const res = e.results[i];
-        const words = res[0].transcript.trim().split(/\s+/).filter(Boolean);
-        const used = consumed[i] || 0;
-        if (ignoring) { consumed[i] = words.length; continue; }   // our own voice
-        if (words.length <= used) continue;                        // nothing new in this result
-        const part = words.slice(used).join(' ');
+        const now = words(res[0].transcript);
+        const before = base[i] || [];
+        if (ignoring) { base[i] = now; continue; }            // our own voice
+        // words after the part we've already handled (handles appended, replaced and revised text)
+        let k = 0;
+        while (k < before.length && k < now.length && before[k] === now[k]) k++;
+        const part = now.slice(k).join(' ');
+        if (!part) continue;
         texts.push(part);
-        if (used === 0) for (let j = 1; j < res.length; j++) texts.push(res[j].transcript);
+        if (k === 0) for (let j = 1; j < res.length; j++) texts.push(res[j].transcript);
         fresh += ' ' + part;
       }
-      if (ignoring || !texts.length) return;
+      if (ignoring) { this.ignored++; emit(); return; }
+      if (!texts.length) { emit(); return; }
       E.transcript = fresh.trim();
       const cmd = matchCommand(texts);
-      if (cmd) {
-        // mark everything heard so far as handled, so the same words can't fire again
-        for (let i = 0; i < e.results.length; i++) consumed[i] = e.results[i][0].transcript.trim().split(/\s+/).filter(Boolean).length;
+      const t = performance.now();
+      if (cmd && !(cmd === this.lastCmd && t - this.lastCmdAt < 1500)) {
+        for (let i = 0; i < e.results.length; i++) base[i] = words(e.results[i][0].transcript);
+        this.lastCmd = cmd;
+        this.lastCmdAt = t;
         E.heardCommand = cmd;
         this.log('cmd:' + cmd);
         if (!this.keepRunning()) this.stop();
@@ -764,6 +830,9 @@ function buildSnap() {
     micStatus: Listener.status,
     micRestarts: Listener.restarts,
     micStream: MicKeeper.isLive(),
+    micResults: Listener.results,
+    micIgnored: Listener.ignored,
+    micRaw: Listener.raw,
     canListen: canVoiceStart(),
     commandsOn: voiceCommandsOn(),
     stopConfirm: E.stopConfirmUntil > performance.now(),
@@ -782,6 +851,7 @@ function beginSession(routineId) {
   const routine = store.routine(routineId);
   if (!routine) return false;
   Speech.unlock();                // synchronously inside the tap – unlocks iOS speech output
+  MicKeeper.primeMeter();         // AudioContext for the mic level meter also needs the tap
   Wake.acquire();
   E.routine = clone(routine);
   E.exIndex = 0;
@@ -1677,6 +1747,32 @@ function RepDots({ s }) {
     </div>`;
 }
 
+/** Troubleshooting panel: live mic level from the open stream + what iOS recognition reports. */
+function MicDiagnostics({ s }) {
+  const bar = useRef(null);
+  useEffect(() => {
+    let id;
+    const loop = () => {
+      if (bar.current) bar.current.style.width = Math.round(MicKeeper.level() * 100) + '%';
+      id = requestAnimationFrame(loop);
+    };
+    id = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(id);
+  }, []);
+  return html`
+    <div className="w-full max-w-sm px-2 text-[11px] font-mono text-zinc-500 space-y-1 text-left">
+      <div className="flex items-center gap-2">
+        <span>mic ${s.micStream ? '●' : '○'} level</span>
+        <span className="flex-1 h-1.5 rounded-full bg-white/10 overflow-hidden">
+          <span ref=${bar} className="block h-full bg-emerald-400" style=${{ width: '0%' }}></span>
+        </span>
+      </div>
+      <div>${s.micRestarts} starts · ${s.micResults} results (${s.micIgnored} ignored)</div>
+      <div className="break-words">raw: ${s.micRaw ? '“' + s.micRaw + '”' : '–'}</div>
+      <div className="break-words">${s.micStatus || '–'}</div>
+    </div>`;
+}
+
 function Session({ onExit }) {
   const s = useSyncExternalStore(engine.subscribe, engine.getSnap);
   const [stopArmed, setStopArmed] = useState(false);
@@ -1769,7 +1865,7 @@ function Session({ onExit }) {
               ${micExtra && html`<div className="text-xs text-zinc-500 -mt-1">${micExtra}</div>`}`}
             ${s.transcript && html`<div className="text-zinc-300 italic text-[15px] max-w-full truncate">Heard: “${s.transcript}”</div>`}
             ${s.note && html`<div className="text-amber-200/90 text-sm max-w-sm">${s.note}</div>`}
-            ${store.settings.micDebug && active && html`<div className="text-[11px] font-mono text-zinc-500 max-w-full px-2 break-words">mic ${s.micStream ? '●' : '○'} · ${s.micRestarts} starts · ${s.micStatus || '–'}</div>`}
+            ${store.settings.micDebug && active && html`<${MicDiagnostics} s=${s} />`}
             ${s.micBlocked && active && html`
               <button onClick=${retryMic} className=${cx(btnBase, glass, 'h-11 px-4 text-sm')}>
                 <${Icon} name="mic" className="w-4 h-4" /> Retry mic
