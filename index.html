@@ -1,0 +1,1270 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#07070a">
+<title>Physio Timer</title>
+
+<!-- Tailwind CSS v4 (browser build: compiles classes at runtime, incl. ones React adds later) -->
+<script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4.3.5"></script>
+<style type="text/tailwindcss">
+  @theme {
+    --font-rounded: ui-rounded, "SF Pro Rounded", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+    --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+  }
+</style>
+
+<!-- Plain CSS: things Tailwind can't express (animated custom properties, gradient text, SVG stops) -->
+<style>
+  @property --c1 { syntax: '<color>'; inherits: true; initial-value: #fbbf24; }
+  @property --c2 { syntax: '<color>'; inherits: true; initial-value: #fb7185; }
+
+  html, body { background: #07070a; color: #fafafa; margin: 0; }
+  body { -webkit-text-size-adjust: 100%; -webkit-tap-highlight-color: transparent; }
+  button { touch-action: manipulation; }
+
+  .phase-root { transition: --c1 .7s ease, --c2 .7s ease; }
+  .accent-bg   { background-image: linear-gradient(135deg, var(--c1), var(--c2)); color: #0b0b0f; }
+  .accent-text { background-image: linear-gradient(135deg, var(--c1), var(--c2)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .accent-glow { box-shadow: 0 18px 50px -18px var(--c1); }
+  .accent-dot  { background: var(--c1); }
+  .accent-ring { box-shadow: 0 0 0 2px var(--c1); }
+  .phase-glow  { background: radial-gradient(70% 50% at 50% 38%, color-mix(in srgb, var(--c1) 24%, transparent), transparent 72%),
+                             radial-gradient(60% 40% at 50% 100%, color-mix(in srgb, var(--c2) 14%, transparent), transparent 70%); }
+  .ring-svg    { filter: drop-shadow(0 0 16px color-mix(in srgb, var(--c1) 55%, transparent)); }
+  .stop1 { stop-color: var(--c1); }
+  .stop2 { stop-color: var(--c2); }
+
+  .brand-bg   { background-image: linear-gradient(135deg, #c4b5fd, #f0abfc 55%, #fda4af); color: #0b0b0f; }
+  .brand-text { background-image: linear-gradient(135deg, #ddd6fe, #f0abfc 55%, #fda4af); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .brand-glow { box-shadow: 0 16px 40px -16px #e879f9; }
+  .home-glow  { background: radial-gradient(50% 35% at 15% 0%, rgba(167,139,250,.22), transparent 70%),
+                            radial-gradient(45% 30% at 100% 25%, rgba(244,114,182,.14), transparent 70%),
+                            radial-gradient(60% 40% at 50% 100%, rgba(56,189,248,.10), transparent 70%); }
+
+  @keyframes breathe { 0%,100% { transform: scale(1); opacity: 1; } 50% { transform: scale(1.35); opacity: .45; } }
+  .breathe { animation: breathe 1.3s ease-in-out infinite; }
+  @keyframes rise { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: none; } }
+  .rise { animation: rise .35s ease-out both; }
+  @media (prefers-reduced-motion: reduce) {
+    .breathe, .rise { animation: none; }
+    .phase-root { transition: none; }
+  }
+
+  input[type=number]::-webkit-inner-spin-button, input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+  input[type=number] { -moz-appearance: textfield; }
+  input[type=range] { accent-color: #e879f9; }
+  select { background-image: none; }
+
+  #boot { display: flex; min-height: 100vh; align-items: center; justify-content: center; font: 600 18px -apple-system, system-ui, sans-serif; color: #a1a1aa; padding: 24px; text-align: center; }
+</style>
+</head>
+<body class="font-sans antialiased">
+<div id="root"><div id="boot">Loading…</div></div>
+
+<!-- React 18 (UMD) + htm: JSX-like templates with no in-browser Babel compile step -->
+<script src="https://cdn.jsdelivr.net/npm/react@18.3.1/umd/react.production.min.js" crossorigin></script>
+<script src="https://cdn.jsdelivr.net/npm/react-dom@18.3.1/umd/react-dom.production.min.js" crossorigin></script>
+<script src="https://cdn.jsdelivr.net/npm/htm@3.1.1/dist/htm.umd.js" crossorigin></script>
+
+<script>
+'use strict';
+if (!window.React || !window.ReactDOM || !window.htm) {
+  document.getElementById('boot').textContent =
+    'Couldn’t load React from the CDN. Check your internet connection and reload.';
+  throw new Error('CDN scripts missing');
+}
+
+const { useState, useEffect, useRef, useSyncExternalStore, useCallback } = React;
+const html = htm.bind(React.createElement);
+const cx = (...a) => a.filter(Boolean).join(' ');
+
+/* =========================================================================
+   Feature detection
+   ========================================================================= */
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition || null;
+const HAS_TTS = 'speechSynthesis' in window && 'SpeechSynthesisUtterance' in window;
+const HAS_WAKE_LOCK = 'wakeLock' in navigator;
+const IS_STANDALONE = window.navigator.standalone === true ||
+  (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
+const LANG = /^en/i.test(navigator.language || '') ? navigator.language : 'en-US';
+const GO_WORD = /\b(go|start)\b/i;
+
+/* =========================================================================
+   Data model + storage
+   ========================================================================= */
+const STORAGE_KEY = 'physioTimer.v1';
+const DEFAULT_PHRASES = ['Keep going', 'Nice and steady', "You've got this", 'Breathe', 'Doing great', 'Stay strong'];
+const DEFAULT_SETTINGS = { voiceURI: '', rate: 1, volume: 1, countdown: true, announce: 'elapsed', voiceStart: true };
+
+function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 8); }
+function clone(o) { return JSON.parse(JSON.stringify(o)); }
+function clampInt(value, fallback, min, max) {
+  const n = parseInt(value, 10);
+  if (Number.isNaN(n)) return fallback;
+  return Math.min(max, Math.max(min, n));
+}
+
+function makeExercise(o = {}) {
+  const phrases = Array.isArray(o.phrases)
+    ? o.phrases.map(s => String(s).trim()).filter(Boolean)
+    : DEFAULT_PHRASES.slice();
+  return {
+    id: o.id || uid(),
+    name: String(o.name || 'Exercise').trim() || 'Exercise',
+    hold: clampInt(o.hold, 30, 1, 3600),
+    reps: clampInt(o.reps, 5, 1, 100),
+    rest: clampInt(o.rest, 15, 0, 3600),
+    interval: clampInt(o.interval, 10, 3, 600),
+    phrases,
+    mode: o.mode === 'auto' ? 'auto' : 'go',
+  };
+}
+function makeRoutine(o = {}) {
+  const exercises = Array.isArray(o.exercises) && o.exercises.length ? o.exercises.map(makeExercise) : [makeExercise()];
+  return { id: o.id || uid(), name: String(o.name || 'Routine').trim() || 'Routine', exercises };
+}
+function seedRoutine() {
+  return makeRoutine({ name: 'Knee holds', exercises: [{ name: 'Knee hold', hold: 30, reps: 5, rest: 15, interval: 10, mode: 'go' }] });
+}
+
+const store = {
+  data: null,
+  version: 0,
+  listeners: new Set(),
+  load() {
+    let raw = null;
+    try { raw = JSON.parse(localStorage.getItem(STORAGE_KEY)); } catch (e) { raw = null; }
+    const d = raw && typeof raw === 'object' ? raw : {};
+    this.data = {
+      routines: Array.isArray(d.routines) ? d.routines.map(makeRoutine) : [seedRoutine()],
+      settings: Object.assign({}, DEFAULT_SETTINGS, d.settings || {}),
+      tipSeen: !!d.tipSeen,
+    };
+    if (!raw) this.save();
+  },
+  save() {
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(this.data)); }
+    catch (e) { toast('Couldn’t save – storage unavailable (Private Browsing?)'); }
+    this.version++;
+    this.listeners.forEach(f => f());
+  },
+  subscribe: (fn) => { store.listeners.add(fn); return () => store.listeners.delete(fn); },
+  getVersion: () => store.version,
+  get settings() { return this.data.settings; },
+  routine(id) { return this.data.routines.find(r => r.id === id); },
+};
+
+/* tiny toast bus */
+const toastBus = { msg: '', listeners: new Set(), timer: 0 };
+function toast(msg) {
+  toastBus.msg = msg;
+  toastBus.listeners.forEach(f => f(msg));
+  clearTimeout(toastBus.timer);
+  toastBus.timer = setTimeout(() => toastBus.listeners.forEach(f => f('')), 2600);
+}
+
+/* =========================================================================
+   Helpers
+   ========================================================================= */
+function fmtClock(sec) {
+  sec = Math.max(0, Math.ceil(sec));
+  if (sec < 60) return String(sec);
+  return Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0');
+}
+function spokenTime(sec) {
+  const m = Math.floor(sec / 60), s = sec % 60;
+  const parts = [];
+  if (m) parts.push(m + (m === 1 ? ' minute' : ' minutes'));
+  if (s || !m) parts.push(s + (s === 1 ? ' second' : ' seconds'));
+  return parts.join(' ');
+}
+function routineMinutes(r) {
+  const secs = r.exercises.reduce((t, e) => t + e.hold * e.reps + e.rest * (e.reps - 1), 0);
+  return Math.max(1, Math.round(secs / 60));
+}
+
+/* =========================================================================
+   Speech output (speechSynthesis)
+   ========================================================================= */
+const NOVELTY_VOICES = /^(Albert|Bad News|Bahh|Bells|Boing|Bubbles|Cellos|Good News|Jester|Organ|Superstar|Trinoids|Whisper|Wobble|Zarvox|Deranged|Hysterical|Pipe Organ)\b/i;
+
+const Speech = {
+  live: new Set(),   // hold references so utterances aren't garbage-collected mid-speech
+
+  voices() {
+    if (!HAS_TTS) return [];
+    return speechSynthesis.getVoices()
+      .filter(v => /^en/i.test(v.lang) && !NOVELTY_VOICES.test(v.name))
+      .sort((a, b) => a.lang.localeCompare(b.lang) || a.name.localeCompare(b.name));
+  },
+  selectedVoice() {
+    const uri = store.settings.voiceURI;
+    return uri ? this.voices().find(v => v.voiceURI === uri) || null : null;
+  },
+  /** Call synchronously inside a tap handler: iOS only allows speech after a user gesture. */
+  unlock() {
+    if (!HAS_TTS) return;
+    const u = new SpeechSynthesisUtterance(' ');
+    u.volume = 0;
+    this.live.add(u);
+    u.onend = u.onerror = () => this.live.delete(u);
+    speechSynthesis.speak(u);
+  },
+  /** Recognition is always stopped first (mic and speaker conflict on iOS). onDone fires exactly once. */
+  speak(text, { interrupt = false, onDone = null } = {}) {
+    Listener.stop();
+    if (!HAS_TTS) { if (onDone) setTimeout(onDone, 0); return; }
+    const s = store.settings;
+    if (interrupt) speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    const v = this.selectedVoice();
+    if (v) { u.voice = v; u.lang = v.lang; } else { u.lang = LANG; }
+    u.rate = Number(s.rate) || 1;
+    u.volume = Math.min(1, Math.max(0, Number(s.volume)));
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      this.live.delete(u);
+      if (onDone) onDone();
+    };
+    // safety net: iOS sometimes never fires onend
+    const timer = setTimeout(finish, 2000 + (text.length * 90) / u.rate);
+    u.onend = finish;
+    u.onerror = finish;
+    this.live.add(u);
+    if (speechSynthesis.paused) speechSynthesis.resume();
+    speechSynthesis.speak(u);
+  },
+  cancel() { if (HAS_TTS) speechSynthesis.cancel(); },
+};
+
+/* =========================================================================
+   Speech input (webkitSpeechRecognition) – only runs while armed
+   ========================================================================= */
+const Listener = {
+  rec: null,
+  wanted: false,
+  blocked: false,
+  quickEnds: 0,
+  startedAt: 0,
+  retryTimer: 0,
+
+  available() { return !!SR && store.settings.voiceStart && !this.blocked; },
+
+  start() {
+    if (!this.available()) return;
+    this.wanted = true;
+    this.spawn();
+    emit();
+  },
+
+  spawn() {
+    if (!this.wanted || this.rec) return;
+    const r = new SR();
+    r.lang = LANG;
+    r.continuous = false;       // iOS ends sessions on its own anyway; we restart in onend
+    r.interimResults = true;    // react to "go" before the recogniser finalises
+    r.maxAlternatives = 3;
+
+    r.onresult = (e) => {
+      let text = '', heard = false;
+      for (let i = 0; i < e.results.length; i++) {
+        const res = e.results[i];
+        text += res[0].transcript;
+        for (let j = 0; j < res.length; j++) if (GO_WORD.test(res[j].transcript)) heard = true;
+      }
+      E.transcript = text.trim();
+      emit();
+      if (heard) { this.stop(); onGoHeard(); }
+    };
+    r.onerror = (e) => {
+      if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
+        this.blocked = true;
+        this.wanted = false;
+        E.note = 'Mic or speech recognition was blocked. Check Siri is on and mic access is allowed. START still works.';
+        emit();
+      } else if (e.error !== 'no-speech' && e.error !== 'aborted') {
+        E.transcript = '(recogniser: ' + e.error + ')';
+        emit();
+      }
+    };
+    r.onend = () => {
+      if (this.rec === r) this.rec = null;
+      if (!this.wanted) return;
+      // iOS stops recognition by itself after a pause – restart while still armed, backing off if it fails fast
+      const quick = performance.now() - this.startedAt < 1000;
+      this.quickEnds = quick ? this.quickEnds + 1 : 0;
+      const delay = quick ? Math.min(3000, 200 * 2 ** this.quickEnds) : 100;
+      clearTimeout(this.retryTimer);
+      this.retryTimer = setTimeout(() => this.spawn(), delay);
+    };
+    try {
+      r.start();
+      this.rec = r;
+      this.startedAt = performance.now();
+    } catch (err) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = setTimeout(() => this.spawn(), 500);
+    }
+  },
+
+  stop() {
+    const wasActive = this.wanted || this.rec;
+    this.wanted = false;
+    clearTimeout(this.retryTimer);
+    if (this.rec) {
+      const r = this.rec;
+      this.rec = null;
+      r.onresult = r.onerror = r.onend = null;
+      try { r.abort(); } catch (e) { /* ignore */ }
+    }
+    if (wasActive) emit();
+  },
+};
+
+/* =========================================================================
+   Screen Wake Lock
+   ========================================================================= */
+const Wake = {
+  lock: null,
+  wanted: false,
+  async acquire() {
+    this.wanted = true;
+    if (!HAS_WAKE_LOCK || this.lock || document.visibilityState !== 'visible') { emit(); return; }
+    try {
+      const lock = await navigator.wakeLock.request('screen');
+      if (!this.wanted) { lock.release().catch(() => {}); return; }
+      this.lock = lock;
+      lock.addEventListener('release', () => { if (this.lock === lock) this.lock = null; emit(); });
+    } catch (e) {
+      this.lock = null;
+    }
+    emit();
+  },
+  release() {
+    this.wanted = false;
+    if (this.lock) { this.lock.release().catch(() => {}); this.lock = null; }
+    emit();
+  },
+};
+
+/* =========================================================================
+   Session engine – plain JS state machine, React just renders snapshots of it.
+   idle → armed → working → resting → (armed | working) … → done
+   ========================================================================= */
+const E = {
+  phase: 'idle',
+  routine: null,
+  exIndex: 0,
+  rep: 1,
+  phaseStart: 0,        // performance.now() when the current phase began
+  pausedAt: null,
+  pausedTotal: 0,       // ms paused within the current phase
+  lastMark: 0,          // last call-out interval index announced
+  lastCount: Infinity,  // last 3-2-1 number spoken
+  getReadySaid: false,
+  armToken: 0,          // invalidates stale "start listening" callbacks
+  transcript: '',
+  note: '',
+  lastSecs: -1,
+};
+
+const engineListeners = new Set();
+let engineSnap = null;
+function emit() { engineSnap = null; engineListeners.forEach(f => f()); }
+const engine = {
+  subscribe: (fn) => { engineListeners.add(fn); return () => engineListeners.delete(fn); },
+  getSnap: () => engineSnap || (engineSnap = buildSnap()),
+};
+
+const currentEx = () => E.routine.exercises[E.exIndex];
+const isActive = () => E.phase === 'armed' || E.phase === 'working' || E.phase === 'resting';
+const isPaused = () => E.pausedAt !== null;
+
+function elapsedSec() {
+  const now = isPaused() ? E.pausedAt : performance.now();
+  return Math.max(0, (now - E.phaseStart - E.pausedTotal) / 1000);
+}
+function displaySecs() {
+  if (!E.routine) return 0;
+  const ex = currentEx();
+  if (E.phase === 'working') return Math.max(0, Math.ceil(ex.hold - elapsedSec()));
+  if (E.phase === 'resting') return Math.max(0, Math.ceil(ex.rest - elapsedSec()));
+  if (E.phase === 'armed') return ex.hold;
+  return 0;
+}
+function progress() {
+  if (!E.routine) return 0;
+  const ex = currentEx();
+  if (E.phase === 'working') return Math.min(1, elapsedSec() / ex.hold);
+  if (E.phase === 'resting') return Math.min(1, elapsedSec() / ex.rest);
+  if (E.phase === 'done') return 1;
+  return 0;
+}
+function buildSnap() {
+  const ex = E.routine ? currentEx() : null;
+  return {
+    phase: E.phase,
+    paused: isPaused(),
+    routineName: E.routine ? E.routine.name : '',
+    exName: ex ? ex.name : '',
+    hold: ex ? ex.hold : 0,
+    rest: ex ? ex.rest : 0,
+    rep: E.rep,
+    reps: ex ? ex.reps : 0,
+    exIndex: E.exIndex,
+    exCount: E.routine ? E.routine.exercises.length : 0,
+    nextName: E.routine && E.exIndex < E.routine.exercises.length - 1 ? E.routine.exercises[E.exIndex + 1].name : '',
+    transcript: E.transcript,
+    note: E.note,
+    micBlocked: Listener.blocked,
+    listening: Listener.wanted,
+    canListen: Listener.available(),
+    wakeOn: !!Wake.lock,
+    secs: displaySecs(),
+  };
+}
+
+function setPhase(phase) {
+  Object.assign(E, { phase, phaseStart: performance.now(), pausedAt: null, pausedTotal: 0,
+                     lastMark: 0, lastCount: Infinity, getReadySaid: false });
+  emit();
+}
+
+function beginSession(routineId) {
+  const routine = store.routine(routineId);
+  if (!routine) return false;
+  Speech.unlock();                // synchronously inside the tap – unlocks iOS speech output
+  Wake.acquire();
+  E.routine = clone(routine);
+  E.exIndex = 0;
+  E.rep = 1;
+  E.transcript = '';
+  E.note = !SR ? 'Voice start isn’t available in this browser – use START.'
+         : !store.settings.voiceStart ? 'Voice start is off in settings – use START.' : '';
+  startLoop();
+  const ex = currentEx();
+  arm(`${ex.name}. ${ex.reps} reps of ${spokenTime(ex.hold)}.`);
+  return true;
+}
+
+/** Wait for the user: listen for "go" (if possible) and offer the manual START button. */
+function arm(lead = '', { silent = false } = {}) {
+  const ex = currentEx();
+  setPhase('armed');
+  E.transcript = '';
+  const token = ++E.armToken;
+  const cue = Listener.available() ? 'Ready when you are.' : 'Tap start when ready.'; // avoids the word "go"
+  const listen = () => {
+    // short gap so the tail of our own voice isn't heard by the mic
+    setTimeout(() => {
+      if (token === E.armToken && E.phase === 'armed' && !isPaused()) Listener.start();
+    }, 350);
+  };
+  if (silent) listen();
+  else Speech.speak(`${lead} Rep ${E.rep} of ${ex.reps}. ${cue}`.trim(), { onDone: listen });
+}
+
+function onGoHeard() {
+  if (E.phase === 'armed' && !isPaused()) startRep();
+}
+
+function startRep() {
+  E.armToken++;
+  Listener.stop();
+  const ex = currentEx();
+  E.transcript = '';
+  setPhase('working');
+  Speech.speak(`Go! Rep ${E.rep} of ${ex.reps}`, { interrupt: true });
+}
+
+function holdComplete() {
+  const ex = currentEx();
+  if (E.rep >= ex.reps) { exerciseComplete(); return; }
+  if (ex.rest > 0) { setPhase('resting'); Speech.speak(`Rest. ${spokenTime(ex.rest)}.`); }
+  else nextRep();
+}
+function restComplete() { nextRep(); }
+
+function nextRep() {
+  E.rep++;
+  if (currentEx().mode === 'auto') startRep();
+  else arm('Get ready.');
+}
+
+function exerciseComplete() {
+  if (E.exIndex < E.routine.exercises.length - 1) {
+    const done = currentEx().name;
+    E.exIndex++;
+    E.rep = 1;
+    const ex = currentEx();
+    arm(`${done} complete. Well done. Next: ${ex.name}, ${ex.reps} reps of ${spokenTime(ex.hold)}.`);
+  } else {
+    finishRoutine();
+  }
+}
+
+function finishRoutine() {
+  E.armToken++;
+  Listener.stop();
+  setPhase('done');
+  stopLoop();
+  Wake.release();
+  Speech.speak(`Routine complete. ${E.routine.name} finished. Great work today!`);
+}
+
+function pause(reason = '') {
+  if (!isActive() || isPaused()) return;
+  E.pausedAt = performance.now();
+  E.armToken++;
+  Listener.stop();
+  Speech.cancel();
+  E.note = reason;
+  emit();
+}
+
+function resume() {
+  if (!isPaused()) return;
+  Speech.unlock();  // resume is a tap: refresh the iOS speech unlock (helps after backgrounding)
+  E.pausedTotal += performance.now() - E.pausedAt;
+  E.pausedAt = null;
+  E.note = '';
+  if (!Wake.lock) Wake.acquire();
+  if (E.phase === 'armed') { arm('', { silent: true }); return; }
+  Speech.speak('Resuming');
+  emit();
+}
+
+function skip() {
+  if (!isActive()) return;
+  E.pausedAt = null;
+  E.note = '';
+  Speech.cancel();
+  if (E.phase === 'working') holdComplete();
+  else if (E.phase === 'resting') restComplete();
+  else if (E.phase === 'armed') {
+    if (E.rep < currentEx().reps) { E.rep++; arm('Skipped.'); }
+    else exerciseComplete();
+  }
+}
+
+function manualStart() {
+  Speech.unlock();
+  if (E.phase === 'armed' && !isPaused()) startRep();
+}
+
+function retryMic() {
+  Listener.blocked = false;
+  E.note = '';
+  if (E.phase === 'armed' && !isPaused()) Listener.start(); // from a tap
+  emit();
+}
+
+function endSession() {
+  E.armToken++;
+  Listener.stop();
+  Speech.cancel();
+  stopLoop();
+  Wake.release();
+  E.phase = 'idle';
+  E.pausedAt = null;
+  emit();
+}
+
+/* ---- timing loop: everything derives from performance.now(), so late/missed ticks never cause drift ---- */
+let rafId = 0, intervalId = 0;
+function startLoop() {
+  stopLoop();
+  const frame = () => { tick(); rafId = requestAnimationFrame(frame); };
+  rafId = requestAnimationFrame(frame);
+  intervalId = setInterval(tick, 250); // backup when rAF is throttled
+}
+function stopLoop() { cancelAnimationFrame(rafId); clearInterval(intervalId); rafId = intervalId = 0; }
+
+function tick() {
+  if (!isPaused()) {
+    if (E.phase === 'working') tickWorking();
+    else if (E.phase === 'resting') tickResting();
+  }
+  const secs = displaySecs();
+  if (secs !== E.lastSecs) { E.lastSecs = secs; emit(); }
+}
+
+function tickWorking() {
+  const ex = currentEx();
+  const t = elapsedSec();
+  if (t >= ex.hold) { holdComplete(); return; }
+  const remaining = ex.hold - t;
+  const useCountdown = store.settings.countdown && ex.hold >= 5;
+
+  if (useCountdown) {
+    const n = Math.ceil(remaining);
+    if (n <= 3 && n < E.lastCount) {
+      E.lastCount = n;
+      if (remaining > n - 0.5) Speech.speak(String(n), { interrupt: true }); // only if still fresh
+    }
+  }
+
+  const mark = Math.floor(t / ex.interval);
+  if (mark > E.lastMark) {
+    E.lastMark = mark;
+    const markT = mark * ex.interval;
+    const left = ex.hold - markT;
+    const fresh = t - markT < 1.5;                // skip stale marks after a stall
+    const clashes = useCountdown && left <= 4.5;  // leave room for 3-2-1
+    if (fresh && !clashes && left >= 1) Speech.speak(calloutText(markT, left, ex));
+  }
+}
+
+function tickResting() {
+  const ex = currentEx();
+  const t = elapsedSec();
+  if (t >= ex.rest) { restComplete(); return; }
+  if (ex.mode === 'auto' && !E.getReadySaid && ex.rest - t <= 3 && ex.rest >= 5) {
+    E.getReadySaid = true;
+    Speech.speak('Get ready');
+  }
+}
+
+let lastPhrase = '';
+function calloutText(elapsed, left, ex) {
+  const time = store.settings.announce === 'remaining' ? `${spokenTime(left)} left.` : `${spokenTime(elapsed)}.`;
+  const phrases = ex.phrases;
+  if (!phrases.length) return time;
+  let p = phrases[Math.floor(Math.random() * phrases.length)];
+  if (phrases.length > 1 && p === lastPhrase) p = phrases[(phrases.indexOf(p) + 1) % phrases.length];
+  lastPhrase = p;
+  return `${time} ${p}${/[.!?]$/.test(p) ? '' : '!'}`;
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') {
+    // iOS suspends timers, speech and the mic in the background – pause cleanly rather than drift
+    if (isActive() && !isPaused()) pause('Paused while the app was in the background.');
+  } else if (Wake.wanted && !Wake.lock) {
+    Wake.acquire(); // the lock is dropped automatically whenever the page is hidden
+  }
+});
+
+/* =========================================================================
+   Icons (inline SVG, stroke = currentColor)
+   ========================================================================= */
+const ICONS = {
+  play: 'M7 4.5v15l12-7.5z',
+  pause: 'M8 5v14M16 5v14',
+  skip: 'M5 5l10 7-10 7zM19 5v14',
+  stop: 'M6 6h12v12H6z',
+  mic: 'M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM5 11a7 7 0 0 0 14 0M12 18v3',
+  edit: 'M4 20h4L19 9l-4-4L4 16zM14 6l4 4',
+  plus: 'M12 5v14M5 12h14',
+  minus: 'M5 12h14',
+  trash: 'M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3',
+  up: 'M6 15l6-6 6 6',
+  down: 'M6 9l6 6 6-6',
+  chevron: 'M9 6l6 6-6 6',
+  check: 'M5 12.5l4.5 4.5L19 7',
+  x: 'M6 6l12 12M18 6L6 18',
+  sliders: 'M4 7h10M18 7h2M4 17h4M12 17h8M16 5v4M10 15v4',
+  pulse: 'M3 12h4l2-6 4 12 2-6h6',
+  sun: 'M12 4V2M12 22v-2M4 12H2M22 12h-2M5.6 5.6 4.2 4.2M19.8 19.8l-1.4-1.4M5.6 18.4l-1.4 1.4M19.8 4.2l-1.4 1.4M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z',
+  moon: 'M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z',
+  speaker: 'M4 9v6h4l5 4V5L8 9zM16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12',
+  phone: 'M8 2h8a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zM11 18h2',
+  siri: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM7 12c1.5-3 3-3 5 0s3.5 3 5 0',
+};
+function Icon({ name, className = 'w-6 h-6', filled = false }) {
+  return html`<svg viewBox="0 0 24 24" className=${className} aria-hidden="true"
+    fill=${filled ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="2.2"
+    strokeLinecap="round" strokeLinejoin="round"><path d=${ICONS[name]} /></svg>`;
+}
+
+/* =========================================================================
+   Shared UI pieces
+   ========================================================================= */
+const glass = 'bg-white/[0.045] border border-white/10 backdrop-blur-xl';
+const focusRing = 'outline-none focus-visible:ring-4 focus-visible:ring-fuchsia-400/60';
+const btnBase = cx('inline-flex items-center justify-center gap-2 font-semibold rounded-2xl transition active:scale-[0.97] disabled:opacity-35 disabled:active:scale-100', focusRing);
+const fieldCls = cx('w-full h-14 px-4 rounded-2xl bg-white/5 border border-white/10 text-lg text-white placeholder:text-zinc-500',
+  'outline-none focus:border-fuchsia-400/70 focus:ring-4 focus:ring-fuchsia-400/15 transition');
+
+function Toggle({ label, hint, checked, onChange, disabled }) {
+  return html`
+    <button type="button" role="switch" aria-checked=${checked} disabled=${disabled}
+      onClick=${() => onChange(!checked)}
+      className=${cx('w-full flex items-center justify-between gap-4 py-3 text-left disabled:opacity-40', focusRing, 'rounded-xl')}>
+      <span>
+        <span className="block text-base font-medium text-white">${label}</span>
+        ${hint && html`<span className="block text-sm text-zinc-400">${hint}</span>`}
+      </span>
+      <span className=${cx('relative shrink-0 w-14 h-8 rounded-full transition-colors', checked ? 'brand-bg' : 'bg-white/15')}>
+        <span className=${cx('absolute top-1 left-1 w-6 h-6 rounded-full bg-white shadow-lg transition-transform', checked && 'translate-x-6')}></span>
+      </span>
+    </button>`;
+}
+
+function Segmented({ label, value, options, onChange }) {
+  return html`
+    <div role="radiogroup" aria-label=${label} className="grid gap-1 p-1 rounded-2xl bg-white/5 border border-white/10"
+      style=${{ gridTemplateColumns: `repeat(${options.length}, minmax(0, 1fr))` }}>
+      ${options.map(o => html`
+        <button key=${o.value} type="button" role="radio" aria-checked=${value === o.value}
+          onClick=${() => onChange(o.value)}
+          className=${cx('min-h-12 px-2 py-2 rounded-xl text-sm font-semibold leading-tight transition', focusRing,
+            value === o.value ? 'bg-white text-zinc-950 shadow' : 'text-zinc-300 active:bg-white/10')}>
+          ${o.label}
+        </button>`)}
+    </div>`;
+}
+
+function Stepper({ label, value, onChange, step = 1, min = 0, unit = '' }) {
+  const n = parseInt(value, 10);
+  const cur = Number.isNaN(n) ? min : n;
+  return html`
+    <div>
+      <div className="text-xs font-semibold uppercase tracking-wider text-zinc-400 mb-1.5">${label}</div>
+      <div className="flex items-stretch h-14 rounded-2xl bg-white/5 border border-white/10 overflow-hidden focus-within:border-fuchsia-400/70">
+        <button type="button" aria-label=${'Decrease ' + label} onClick=${() => onChange(String(Math.max(min, cur - step)))}
+          className=${cx('w-12 shrink-0 grid place-items-center text-zinc-300 active:bg-white/10', focusRing)}>
+          <${Icon} name="minus" className="w-5 h-5" />
+        </button>
+        <div className="flex-1 flex items-center justify-center min-w-0">
+          <input type="number" inputMode="numeric" aria-label=${label} min=${min} value=${value}
+            onChange=${e => onChange(e.target.value)}
+            className="w-full min-w-0 bg-transparent text-center text-xl font-bold tabular-nums font-rounded text-white outline-none" />
+          ${unit && html`<span className="pr-1 text-sm text-zinc-500">${unit}</span>`}
+        </div>
+        <button type="button" aria-label=${'Increase ' + label} onClick=${() => onChange(String(cur + step))}
+          className=${cx('w-12 shrink-0 grid place-items-center text-zinc-300 active:bg-white/10', focusRing)}>
+          <${Icon} name="plus" className="w-5 h-5" />
+        </button>
+      </div>
+    </div>`;
+}
+
+function Toast() {
+  const [msg, setMsg] = useState('');
+  useEffect(() => { toastBus.listeners.add(setMsg); return () => toastBus.listeners.delete(setMsg); }, []);
+  if (!msg) return null;
+  return html`
+    <div role="status" aria-live="polite"
+      className="rise fixed left-1/2 -translate-x-1/2 z-50 w-max max-w-[calc(100vw-32px)] px-5 py-3 rounded-2xl bg-white text-zinc-950 font-semibold text-center shadow-2xl"
+      style=${{ bottom: 'calc(24px + env(safe-area-inset-bottom))' }}>${msg}</div>`;
+}
+
+function TipSheet({ onClose }) {
+  const ref = useRef(null);
+  useEffect(() => {
+    ref.current && ref.current.focus();
+    const onKey = e => { if (e.key === 'Escape') onClose(); };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, []);
+  const tips = [
+    ['siri', 'Keep Siri enabled', 'Settings → Siri. Safari’s speech recognition needs Siri & Dictation, or “go” won’t be heard.'],
+    ['speaker', 'Silent switch off, volume up', 'Spoken call-outs are muted when the phone is on silent.'],
+    ['phone', 'Use a Safari tab', 'Not a Home Screen app. Voice features are more reliable in Safari itself.'],
+    ['mic', 'Allow the microphone', 'Safari will ask the first time you start a session.'],
+  ];
+  return html`
+    <div className="fixed inset-0 z-40 flex items-end justify-center bg-black/70 backdrop-blur-sm p-3"
+      role="dialog" aria-modal="true" aria-labelledby="tip-title">
+      <div className=${cx('rise w-full max-w-lg rounded-[2rem] p-6 bg-zinc-900/90', 'border border-white/10 shadow-2xl')}
+        style=${{ marginBottom: 'env(safe-area-inset-bottom)' }}>
+        <h2 id="tip-title" className="text-2xl font-bold mb-5">Before you start</h2>
+        <ul className="space-y-4 mb-6">
+          ${tips.map(([icon, title, body]) => html`
+            <li key=${title} className="flex gap-4">
+              <span className="shrink-0 w-11 h-11 rounded-2xl grid place-items-center bg-white/5 border border-white/10 text-fuchsia-300">
+                <${Icon} name=${icon} className="w-6 h-6" />
+              </span>
+              <span><span className="block font-semibold">${title}</span><span className="block text-zinc-400 text-[15px]">${body}</span></span>
+            </li>`)}
+        </ul>
+        <button ref=${ref} onClick=${onClose} className=${cx(btnBase, 'brand-bg brand-glow w-full h-14 text-lg')}>Got it</button>
+      </div>
+    </div>`;
+}
+
+/* =========================================================================
+   Home screen
+   ========================================================================= */
+function useVoices() {
+  const [voices, setVoices] = useState(() => Speech.voices());
+  useEffect(() => {
+    if (!HAS_TTS) return;
+    const update = () => setVoices(Speech.voices());
+    // iOS loads voices lazily and doesn't always fire voiceschanged – poll a few times as well
+    speechSynthesis.addEventListener && speechSynthesis.addEventListener('voiceschanged', update);
+    const timers = [300, 1000, 2500, 5000].map(ms => setTimeout(update, ms));
+    return () => {
+      speechSynthesis.removeEventListener && speechSynthesis.removeEventListener('voiceschanged', update);
+      timers.forEach(clearTimeout);
+    };
+  }, []);
+  return voices;
+}
+
+function envWarnings() {
+  const w = [];
+  if (location.protocol === 'file:' || !window.isSecureContext) w.push('This page isn’t on HTTPS. Microphone access needs HTTPS – see the README for free hosting.');
+  if (!SR) w.push('Speech recognition isn’t available here, so saying “go” won’t work. The START button still works.');
+  if (!HAS_TTS) w.push('Spoken call-outs aren’t supported in this browser.');
+  if (!HAS_WAKE_LOCK) w.push('Screen Wake Lock isn’t supported (needs iOS 16.4+). Set Auto-Lock to “Never” while exercising.');
+  if (IS_STANDALONE) w.push('Opened as a Home Screen app – voice features work more reliably in a Safari tab.');
+  return w;
+}
+
+function Settings() {
+  const s = store.settings;
+  const voices = useVoices();
+  const [open, setOpen] = useState(false);
+  const set = (k, v) => { s[k] = v; store.save(); };
+  const voiceValue = voices.some(v => v.voiceURI === s.voiceURI) ? s.voiceURI : '';
+  return html`
+    <section className=${cx(glass, 'rounded-3xl mt-8 overflow-hidden')}>
+      <button type="button" aria-expanded=${open} onClick=${() => setOpen(!open)}
+        className=${cx('w-full flex items-center gap-3 px-5 h-16 text-left', focusRing)}>
+        <span className="w-9 h-9 rounded-xl grid place-items-center bg-white/5 text-fuchsia-300"><${Icon} name="sliders" className="w-5 h-5" /></span>
+        <span className="flex-1 text-lg font-semibold">Voice & session settings</span>
+        <${Icon} name="chevron" className=${cx('w-5 h-5 text-zinc-400 transition-transform', open && 'rotate-90')} />
+      </button>
+      ${open && html`
+        <div className="px-5 pb-6 space-y-5 rise">
+          <div>
+            <label htmlFor="set-voice" className="block text-xs font-semibold uppercase tracking-wider text-zinc-400 mb-1.5">Voice</label>
+            <select id="set-voice" value=${voiceValue} disabled=${!HAS_TTS} onChange=${e => set('voiceURI', e.target.value)} className=${cx(fieldCls, 'appearance-none')}>
+              <option value="">System default</option>
+              ${voices.map(v => html`<option key=${v.voiceURI} value=${v.voiceURI}>${v.name} (${v.lang})</option>`)}
+            </select>
+          </div>
+          <div>
+            <label htmlFor="set-rate" className="flex justify-between text-xs font-semibold uppercase tracking-wider text-zinc-400 mb-2">
+              <span>Speech rate</span><span className="text-white tabular-nums">${Number(s.rate).toFixed(1)}×</span>
+            </label>
+            <input id="set-rate" type="range" min="0.5" max="1.5" step="0.1" value=${s.rate} onChange=${e => set('rate', Number(e.target.value))} className="w-full h-8" />
+          </div>
+          <div>
+            <label htmlFor="set-volume" className="flex justify-between text-xs font-semibold uppercase tracking-wider text-zinc-400 mb-2">
+              <span>Volume</span><span className="text-white tabular-nums">${Math.round(s.volume * 100)}%</span>
+            </label>
+            <input id="set-volume" type="range" min="0" max="1" step="0.1" value=${s.volume} onChange=${e => set('volume', Number(e.target.value))} className="w-full h-8" />
+          </div>
+          <div>
+            <div className="text-xs font-semibold uppercase tracking-wider text-zinc-400 mb-1.5">Call-outs announce</div>
+            <${Segmented} label="Call-outs announce" value=${s.announce} onChange=${v => set('announce', v)}
+              options=${[{ value: 'elapsed', label: 'Time elapsed' }, { value: 'remaining', label: 'Time left' }]} />
+          </div>
+          <div className="divide-y divide-white/10">
+            <${Toggle} label="3-2-1 countdown" hint="At the end of each hold" checked=${!!s.countdown} onChange=${v => set('countdown', v)} />
+            <${Toggle} label="Start reps by saying “go”" hint=${SR ? 'Uses the microphone while waiting' : 'Not available in this browser'}
+              checked=${!!s.voiceStart && !!SR} disabled=${!SR} onChange=${v => set('voiceStart', v)} />
+          </div>
+          <button type="button" onClick=${() => { Speech.unlock(); Speech.speak('10 seconds. Keep going!', { interrupt: true }); }}
+            className=${cx(btnBase, glass, 'w-full h-14 text-base')}>
+            <${Icon} name="speaker" className="w-5 h-5" /> Test voice
+          </button>
+        </div>`}
+    </section>`;
+}
+
+function RoutineCard({ r, onBegin, onEdit, i }) {
+  const first = r.exercises[0];
+  const totalReps = r.exercises.reduce((t, e) => t + e.reps, 0);
+  return html`
+    <li className=${cx(glass, 'rise rounded-3xl p-5')} style=${{ animationDelay: i * 60 + 'ms' }}>
+      <div className="flex items-start justify-between gap-3">
+        <h3 className="text-xl font-bold leading-tight">${r.name}</h3>
+        <span className="shrink-0 text-xs font-semibold px-2.5 py-1 rounded-full bg-white/5 border border-white/10 text-zinc-300">~${routineMinutes(r)} min</span>
+      </div>
+      <div className="mt-2 flex flex-wrap gap-2 text-sm text-zinc-400">
+        <span>${r.exercises.length} exercise${r.exercises.length === 1 ? '' : 's'}</span>
+        <span className="text-zinc-600">•</span>
+        <span>${totalReps} reps</span>
+        ${r.exercises.length === 1 && html`<span className="text-zinc-600">•</span><span>${first.hold}s holds</span>`}
+      </div>
+      <div className="mt-4 flex gap-3">
+        <button onClick=${() => onBegin(r.id)} aria-label=${'Begin session: ' + r.name}
+          className=${cx(btnBase, 'brand-bg brand-glow flex-1 h-14 text-lg')}>
+          <${Icon} name="play" filled className="w-5 h-5" /> Begin session
+        </button>
+        <button onClick=${() => onEdit(r.id)} aria-label=${'Edit ' + r.name}
+          className=${cx(btnBase, 'w-14 h-14 bg-white/5 border border-white/10 text-zinc-200')}>
+          <${Icon} name="edit" className="w-5 h-5" />
+        </button>
+      </div>
+    </li>`;
+}
+
+function Home({ onBegin, onEdit, onNew, onTips }) {
+  useSyncExternalStore(store.subscribe, store.getVersion);
+  const routines = store.data.routines;
+  const warnings = envWarnings();
+  return html`
+    <div className="min-h-dvh relative">
+      <div className="home-glow fixed inset-0 pointer-events-none" aria-hidden="true"></div>
+      <main className="relative max-w-xl mx-auto px-5 pb-16"
+        style=${{ paddingTop: 'calc(env(safe-area-inset-top) + 28px)' }}>
+        <header className="flex items-center gap-3 mb-8">
+          <span className="w-12 h-12 rounded-2xl brand-bg brand-glow grid place-items-center"><${Icon} name="pulse" className="w-7 h-7" /></span>
+          <div>
+            <h1 className="text-3xl font-extrabold tracking-tight brand-text leading-none">Physio Timer</h1>
+            <p className="text-sm text-zinc-400 mt-1">Voice-guided holds. Say “go”.</p>
+          </div>
+        </header>
+
+        ${warnings.length > 0 && html`
+          <div className="space-y-2 mb-6">
+            ${warnings.map(w => html`<div key=${w} role="alert" className="rounded-2xl px-4 py-3 text-sm bg-amber-400/10 border border-amber-300/25 text-amber-100">${w}</div>`)}
+          </div>`}
+
+        <div className="flex items-baseline justify-between mb-3">
+          <h2 className="text-sm font-semibold uppercase tracking-[0.18em] text-zinc-400">Routines</h2>
+        </div>
+        <ul className="space-y-4">
+          ${routines.map((r, i) => html`<${RoutineCard} key=${r.id} r=${r} i=${i} onBegin=${onBegin} onEdit=${onEdit} />`)}
+          ${routines.length === 0 && html`<li className="text-zinc-400">No routines yet – add one below.</li>`}
+        </ul>
+        <button onClick=${onNew} className=${cx(btnBase, 'mt-4 w-full h-16 rounded-3xl border-2 border-dashed border-white/15 text-zinc-300 text-lg active:bg-white/5')}>
+          <${Icon} name="plus" className="w-5 h-5" /> New routine
+        </button>
+
+        <${Settings} />
+
+        <button onClick=${onTips} className=${cx('mt-6 mx-auto block text-sm text-zinc-400 underline underline-offset-4 min-h-12 px-3 rounded-lg', focusRing)}>
+          iPhone tips
+        </button>
+      </main>
+    </div>`;
+}
+
+/* =========================================================================
+   Editor screen
+   ========================================================================= */
+function Editor({ routineId, onDone }) {
+  const existing = routineId ? store.routine(routineId) : null;
+  const [draft, setDraft] = useState(() => existing ? clone(existing)
+    : makeRoutine({ name: 'New routine', exercises: [{ name: 'Exercise 1' }] }));
+  const lastCardRef = useRef(null);
+  const [focusNew, setFocusNew] = useState(false);
+
+  useEffect(() => {
+    if (focusNew && lastCardRef.current) {
+      lastCardRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      const input = lastCardRef.current.querySelector('input');
+      input && input.focus({ preventScroll: true });
+      setFocusNew(false);
+    }
+  }, [focusNew]);
+
+  const setEx = (i, patch) => setDraft(d => ({ ...d, exercises: d.exercises.map((e, j) => j === i ? { ...e, ...patch } : e) }));
+  const move = (i, dir) => setDraft(d => {
+    const exs = d.exercises.slice();
+    const j = i + dir;
+    if (j < 0 || j >= exs.length) return d;
+    [exs[i], exs[j]] = [exs[j], exs[i]];
+    return { ...d, exercises: exs };
+  });
+  const remove = i => {
+    if (draft.exercises.length === 1) { toast('A routine needs at least one exercise'); return; }
+    setDraft(d => ({ ...d, exercises: d.exercises.filter((_, j) => j !== i) }));
+  };
+  const add = () => {
+    setDraft(d => ({ ...d, exercises: [...d.exercises, makeExercise({ name: `Exercise ${d.exercises.length + 1}` })] }));
+    setFocusNew(true);
+  };
+  const save = () => {
+    const saved = makeRoutine(draft);
+    const list = store.data.routines;
+    const idx = list.findIndex(r => r.id === saved.id);
+    if (idx >= 0) list[idx] = saved; else list.push(saved);
+    store.save();
+    toast('Saved');
+    onDone();
+  };
+  const del = () => {
+    if (!confirm(`Delete “${draft.name}”? This can’t be undone.`)) return;
+    store.data.routines = store.data.routines.filter(r => r.id !== draft.id);
+    store.save();
+    toast('Deleted');
+    onDone();
+  };
+
+  return html`
+    <div className="min-h-dvh relative">
+      <div className="home-glow fixed inset-0 pointer-events-none" aria-hidden="true"></div>
+      <header className="sticky top-0 z-20 bg-[#07070a]/75 backdrop-blur-xl border-b border-white/5"
+        style=${{ paddingTop: 'env(safe-area-inset-top)' }}>
+        <div className="max-w-xl mx-auto px-3 h-16 flex items-center justify-between">
+          <button onClick=${onDone} className=${cx(btnBase, 'h-12 px-4 text-zinc-300')}>Cancel</button>
+          <h1 className="text-lg font-bold">${existing ? 'Edit routine' : 'New routine'}</h1>
+          <button onClick=${save} className=${cx(btnBase, 'brand-bg h-11 px-5')}>Save</button>
+        </div>
+      </header>
+
+      <main className="relative max-w-xl mx-auto px-5 pt-6 pb-28">
+        <label htmlFor="ed-name" className="block text-xs font-semibold uppercase tracking-wider text-zinc-400 mb-1.5">Routine name</label>
+        <input id="ed-name" type="text" autoComplete="off" value=${draft.name}
+          onChange=${e => setDraft(d => ({ ...d, name: e.target.value }))} className=${cx(fieldCls, 'text-xl font-semibold')} />
+
+        <h2 className="mt-8 mb-3 text-sm font-semibold uppercase tracking-[0.18em] text-zinc-400">Exercises</h2>
+        <div className="space-y-5">
+          ${draft.exercises.map((ex, i) => html`
+            <fieldset key=${ex.id} ref=${i === draft.exercises.length - 1 ? lastCardRef : null}
+              className=${cx(glass, 'rounded-3xl p-5 scroll-mt-24')}>
+              <legend className="sr-only">Exercise ${i + 1}</legend>
+              <div className="flex items-center gap-3 mb-4">
+                <span className="w-9 h-9 shrink-0 rounded-xl brand-bg grid place-items-center font-bold font-rounded">${i + 1}</span>
+                <input type="text" aria-label=${`Exercise ${i + 1} name`} value=${ex.name} autoComplete="off"
+                  onChange=${e => setEx(i, { name: e.target.value })} className=${cx(fieldCls, 'font-semibold')} />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <${Stepper} label="Hold" unit="s" value=${ex.hold} min=${1} step=${5} onChange=${v => setEx(i, { hold: v })} />
+                <${Stepper} label="Reps" value=${ex.reps} min=${1} step=${1} onChange=${v => setEx(i, { reps: v })} />
+                <${Stepper} label="Rest" unit="s" value=${ex.rest} min=${0} step=${5} onChange=${v => setEx(i, { rest: v })} />
+                <${Stepper} label="Call-out every" unit="s" value=${ex.interval} min=${3} step=${5} onChange=${v => setEx(i, { interval: v })} />
+              </div>
+              <div className="mt-4">
+                <div className="text-xs font-semibold uppercase tracking-wider text-zinc-400 mb-1.5">Starting each rep</div>
+                <${Segmented} label="Starting each rep" value=${ex.mode} onChange=${v => setEx(i, { mode: v })}
+                  options=${[{ value: 'go', label: 'Say “go” every rep' }, { value: 'auto', label: 'Auto-start after rest' }]} />
+              </div>
+              <div className="mt-4">
+                <label htmlFor=${'ph-' + ex.id} className="block text-xs font-semibold uppercase tracking-wider text-zinc-400 mb-1.5">Encouragement (one per line)</label>
+                <textarea id=${'ph-' + ex.id} rows="4" value=${ex.phrases.join('\n')}
+                  onChange=${e => setEx(i, { phrases: e.target.value.split('\n') })}
+                  className=${cx(fieldCls, 'h-auto py-3 leading-snug')}></textarea>
+              </div>
+              <div className="mt-4 flex gap-2">
+                <button type="button" disabled=${i === 0} onClick=${() => move(i, -1)} aria-label=${`Move exercise ${i + 1} up`}
+                  className=${cx(btnBase, 'h-12 w-12 bg-white/5 border border-white/10')}><${Icon} name="up" className="w-5 h-5" /></button>
+                <button type="button" disabled=${i === draft.exercises.length - 1} onClick=${() => move(i, 1)} aria-label=${`Move exercise ${i + 1} down`}
+                  className=${cx(btnBase, 'h-12 w-12 bg-white/5 border border-white/10')}><${Icon} name="down" className="w-5 h-5" /></button>
+                <span className="flex-1"></span>
+                <button type="button" onClick=${() => remove(i)} aria-label=${`Remove exercise ${i + 1}`}
+                  className=${cx(btnBase, 'h-12 px-4 text-rose-300 bg-rose-500/10 border border-rose-400/20')}><${Icon} name="trash" className="w-5 h-5" /> Remove</button>
+              </div>
+            </fieldset>`)}
+        </div>
+
+        <button onClick=${add} className=${cx(btnBase, 'mt-5 w-full h-16 rounded-3xl border-2 border-dashed border-white/15 text-zinc-300 text-lg active:bg-white/5')}>
+          <${Icon} name="plus" className="w-5 h-5" /> Add exercise
+        </button>
+
+        <button onClick=${save} className=${cx(btnBase, 'brand-bg brand-glow mt-8 w-full h-16 text-xl')}>Save routine</button>
+        ${existing && html`
+          <button onClick=${del} className=${cx(btnBase, 'mt-3 w-full h-14 text-rose-300')}>
+            <${Icon} name="trash" className="w-5 h-5" /> Delete routine
+          </button>`}
+      </main>
+    </div>`;
+}
+
+/* =========================================================================
+   Session screen
+   ========================================================================= */
+const PHASE_COLORS = {
+  armed:   ['#fbbf24', '#fb7185'],  // amber → rose
+  working: ['#34d399', '#a3e635'],  // emerald → lime
+  resting: ['#38bdf8', '#818cf8'],  // sky → indigo
+  paused:  ['#a1a1aa', '#52525b'],
+  done:    ['#f0abfc', '#a78bfa'],  // fuchsia → violet
+  idle:    ['#a1a1aa', '#52525b'],
+};
+const RING_R = 96;
+const RING_C = 2 * Math.PI * RING_R;
+
+function Ring({ children }) {
+  const arc = useRef(null);
+  useEffect(() => {
+    let id;
+    const loop = () => {
+      const p = progress();
+      if (arc.current) {
+        arc.current.style.strokeDashoffset = String(RING_C * (1 - p));
+        arc.current.style.opacity = p > 0.003 ? '1' : '0';
+      }
+      id = requestAnimationFrame(loop);
+    };
+    id = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(id);
+  }, []);
+  return html`
+    <div className="relative aspect-square mx-auto" style=${{ width: 'min(86vw, 46dvh, 440px)' }}>
+      <svg viewBox="0 0 220 220" className="ring-svg absolute inset-0 w-full h-full -rotate-90" aria-hidden="true">
+        <defs>
+          <linearGradient id="ringGrad" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" className="stop1" />
+            <stop offset="100%" className="stop2" />
+          </linearGradient>
+        </defs>
+        <circle cx="110" cy="110" r=${RING_R} fill="none" stroke="rgba(255,255,255,0.07)" strokeWidth="12" />
+        <circle ref=${arc} cx="110" cy="110" r=${RING_R} fill="none" stroke="url(#ringGrad)" strokeWidth="12"
+          strokeLinecap="round" strokeDasharray=${RING_C} strokeDashoffset=${RING_C} style=${{ opacity: 0 }} />
+      </svg>
+      <div className="absolute inset-0 flex flex-col items-center justify-center text-center">${children}</div>
+    </div>`;
+}
+
+function RepDots({ s }) {
+  if (s.reps > 15) return null;
+  const doneCount = s.phase === 'done' ? s.reps : s.phase === 'resting' ? s.rep : s.rep - 1;
+  return html`
+    <div className="flex flex-wrap gap-1.5 mt-3" aria-hidden="true">
+      ${Array.from({ length: s.reps }, (_, i) => html`
+        <span key=${i} className=${cx('h-2 rounded-full transition-all duration-500',
+          i < doneCount ? 'w-6 accent-dot' : i === doneCount ? 'w-6 bg-white/25 accent-ring' : 'w-2.5 bg-white/15')}></span>`)}
+    </div>`;
+}
+
+function Session({ onExit }) {
+  const s = useSyncExternalStore(engine.subscribe, engine.getSnap);
+  const [stopArmed, setStopArmed] = useState(false);
+  const stopTimer = useRef(0);
+  useEffect(() => () => clearTimeout(stopTimer.current), []);
+
+  const colorKey = s.paused ? 'paused' : s.phase;
+  const [c1, c2] = PHASE_COLORS[colorKey] || PHASE_COLORS.idle;
+  const armed = s.phase === 'armed' && !s.paused;
+  const done = s.phase === 'done';
+
+  const onStop = () => {
+    if (stopArmed) { clearTimeout(stopTimer.current); endSession(); onExit(); return; }
+    setStopArmed(true);
+    stopTimer.current = setTimeout(() => setStopArmed(false), 3000);
+  };
+
+  let label, sub;
+  if (s.paused) { label = 'Paused'; sub = 'Tap resume to carry on'; }
+  else if (armed) { label = s.listening ? 'Say “Go”' : s.canListen ? 'Get ready' : 'Ready'; sub = `${s.hold}s hold`; }
+  else if (s.phase === 'working') { label = 'Hold'; sub = `of ${fmtClock(s.hold)}s`; }
+  else if (s.phase === 'resting') { label = 'Rest'; sub = s.rep < s.reps ? `next: rep ${s.rep + 1}` : ''; }
+  else if (done) { label = 'Complete'; sub = 'Great work today'; }
+
+  const statusText = s.paused ? 'Paused' : armed ? (s.listening ? 'Listening, say go' : 'Get ready')
+    : s.phase === 'working' ? 'Hold' : s.phase === 'resting' ? 'Rest' : done ? 'Routine complete' : '';
+  const digits = done ? null : fmtClock(s.secs);
+
+  return html`
+    <div className="phase-root min-h-dvh relative overflow-hidden" style=${{ '--c1': c1, '--c2': c2 }}>
+      <div className="phase-glow absolute inset-0 pointer-events-none" aria-hidden="true"></div>
+      <section aria-label="Exercise session" className="relative max-w-xl mx-auto min-h-dvh flex flex-col px-5"
+        style=${{ paddingTop: 'calc(env(safe-area-inset-top) + 16px)', paddingBottom: 'calc(env(safe-area-inset-bottom) + 16px)' }}>
+
+        <header>
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-xs font-semibold uppercase tracking-[0.2em] text-zinc-400">
+                ${done ? s.routineName : `Exercise ${s.exIndex + 1} of ${s.exCount}`}
+              </div>
+              <h1 className="text-2xl font-bold leading-tight truncate">${done ? 'All done' : s.exName}</h1>
+            </div>
+            <span className=${cx('shrink-0 inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1.5 rounded-full border',
+              s.wakeOn ? 'border-emerald-400/30 text-emerald-300 bg-emerald-400/10' : 'border-white/10 text-zinc-400 bg-white/5')}>
+              <${Icon} name=${s.wakeOn ? 'sun' : 'moon'} className="w-3.5 h-3.5" />
+              ${s.wakeOn ? 'Screen on' : 'May sleep'}
+            </span>
+          </div>
+          ${!done && html`
+            <div className="flex items-center justify-between mt-1">
+              <div className="text-lg font-semibold text-zinc-200">Rep <span className="accent-text font-extrabold">${s.rep}</span> of ${s.reps}</div>
+            </div>
+            <${RepDots} s=${s} />`}
+        </header>
+
+        <div role="status" aria-live="polite" className="sr-only">${statusText}</div>
+
+        <div className="flex-1 flex flex-col justify-center py-4">
+          <${Ring}>
+            <div className="flex items-center gap-2 text-sm font-bold uppercase tracking-[0.3em] accent-text">
+              ${armed && s.listening && html`<span className="w-2.5 h-2.5 rounded-full accent-dot breathe"></span>`}
+              ${label}
+            </div>
+            ${done
+              ? html`<div className="my-2 w-28 h-28 rounded-full accent-bg accent-glow grid place-items-center"><${Icon} name="check" className="w-16 h-16" /></div>`
+              : html`<div aria-hidden="true" className="font-rounded font-extrabold tabular-nums leading-none tracking-tight accent-text"
+                  style=${{ fontSize: digits.length > 3 ? 'min(22vw, 12dvh, 120px)' : 'min(34vw, 18dvh, 180px)' }}>${digits}</div>`}
+            <div className="text-sm text-zinc-400 mt-1">${sub}</div>
+          <//>
+
+          <div className="min-h-[4.5rem] mt-5 flex flex-col items-center justify-start gap-2 text-center">
+            ${armed && s.canListen && html`
+              <div className=${cx('inline-flex items-center gap-2 px-4 py-2 rounded-full border text-[15px] font-semibold transition',
+                s.listening ? 'border-white/15 bg-white/[0.06] text-white' : 'border-white/5 text-zinc-500')}>
+                <${Icon} name="mic" className=${cx('w-4 h-4', s.listening && 'breathe')} />
+                ${s.listening ? 'Listening… say GO' : 'Mic waiting…'}
+              </div>`}
+            ${s.transcript && html`<div className="text-zinc-300 italic text-[15px] max-w-full truncate">Heard: “${s.transcript}”</div>`}
+            ${s.note && html`<div className="text-amber-200/90 text-sm max-w-sm">${s.note}</div>`}
+            ${s.micBlocked && armed && html`
+              <button onClick=${retryMic} className=${cx(btnBase, glass, 'h-11 px-4 text-sm')}>
+                <${Icon} name="mic" className="w-4 h-4" /> Retry mic
+              </button>`}
+          </div>
+        </div>
+
+        <div className="space-y-3">
+          ${armed && html`
+            <button onClick=${manualStart} className=${cx(btnBase, 'accent-bg accent-glow w-full h-28 rounded-[2rem] text-4xl font-black tracking-wide')}>
+              <${Icon} name="play" filled className="w-9 h-9" /> START
+            </button>`}
+          ${s.paused && html`
+            <button onClick=${resume} className=${cx(btnBase, 'brand-bg brand-glow w-full h-28 rounded-[2rem] text-4xl font-black tracking-wide')}>
+              <${Icon} name="play" filled className="w-9 h-9" /> RESUME
+            </button>`}
+          ${done
+            ? html`<button onClick=${() => { endSession(); onExit(); }} className=${cx(btnBase, 'accent-bg accent-glow w-full h-20 rounded-[2rem] text-2xl font-bold')}>Back to routines</button>`
+            : html`
+              <div className="grid grid-cols-3 gap-3">
+                <button onClick=${() => pause()} disabled=${armed || s.paused}
+                  className=${cx(btnBase, glass, 'h-20 flex-col gap-1 text-base rounded-3xl')}>
+                  <${Icon} name="pause" className="w-7 h-7" /> Pause
+                </button>
+                <button onClick=${skip} className=${cx(btnBase, glass, 'h-20 flex-col gap-1 text-base rounded-3xl')}>
+                  <${Icon} name="skip" className="w-7 h-7" /> Skip
+                </button>
+                <button onClick=${onStop}
+                  className=${cx(btnBase, 'h-20 flex-col gap-1 text-base rounded-3xl border',
+                    stopArmed ? 'bg-rose-500 text-white border-rose-400' : 'bg-rose-500/10 text-rose-300 border-rose-400/25')}>
+                  <${Icon} name=${stopArmed ? 'x' : 'stop'} className="w-7 h-7" /> ${stopArmed ? 'Tap again' : 'Stop'}
+                </button>
+              </div>`}
+        </div>
+      </section>
+    </div>`;
+}
+
+/* =========================================================================
+   App shell
+   ========================================================================= */
+function App() {
+  const [screen, setScreen] = useState('home');      // home | editor | session
+  const [editId, setEditId] = useState(null);
+  const [editKey, setEditKey] = useState(0);
+  const [showTip, setShowTip] = useState(() => !store.data.tipSeen);
+
+  useEffect(() => { window.scrollTo(0, 0); }, [screen]);
+
+  const begin = useCallback((id) => { if (beginSession(id)) setScreen('session'); }, []);
+  const edit = useCallback((id) => { setEditId(id); setEditKey(k => k + 1); setScreen('editor'); }, []);
+  const closeTip = () => { setShowTip(false); store.data.tipSeen = true; store.save(); };
+
+  return html`
+    <${React.Fragment}>
+      ${screen === 'home' && html`<${Home} onBegin=${begin} onEdit=${edit} onNew=${() => edit(null)} onTips=${() => setShowTip(true)} />`}
+      ${screen === 'editor' && html`<${Editor} key=${editKey} routineId=${editId} onDone=${() => setScreen('home')} />`}
+      ${screen === 'session' && html`<${Session} onExit=${() => setScreen('home')} />`}
+      ${showTip && html`<${TipSheet} onClose=${closeTip} />`}
+      <${Toast} />
+    <//>`;
+}
+
+store.load();
+ReactDOM.createRoot(document.getElementById('root')).render(html`<${App} />`);
+</script>
+</body>
+</html>
