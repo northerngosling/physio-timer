@@ -213,7 +213,7 @@ const DEFAULT_PHRASES = [
   'Home straight. Possibly. Keep going anyway.',
   'You are doing amazing. That is not a script. Well, it is.',
 ];
-const DEFAULT_SETTINGS = { voiceURI: '', rate: 1, volume: 1, countdown: true, announce: 'elapsed', voiceStart: true, voiceCommands: true, phrases: DEFAULT_PHRASES };
+const DEFAULT_SETTINGS = { voiceURI: '', rate: 1, volume: 1, countdown: true, announce: 'elapsed', voiceStart: true, voiceCommands: true, micDebug: true, phrases: DEFAULT_PHRASES };
 
 function cleanPhrases(list) {
   return (Array.isArray(list) ? list : []).map(s => String(s).trim()).filter(Boolean);
@@ -472,45 +472,48 @@ function syncListening() {
 }
 
 const Listener = {
-  rec: null,
-  wanted: false,
+  rec: null,           // one recogniser, reused (iOS gets flaky when many are created/aborted)
+  wanted: false,       // we want the mic on
+  running: false,      // start() called and onend not yet received
+  live: false,         // iOS confirmed it's capturing audio (onaudiostart/onstart)
   blocked: false,
+  restartTimer: 0,
   quickEnds: 0,
   startedAt: 0,
-  retryTimer: 0,
+  status: '',          // short diagnostic shown on the session screen
+  restarts: 0,
+  abortedAt: 0,
 
   available() { return !!SR && !this.blocked; },
 
-  start() {
-    if (!this.available()) return;
-    if (this.wanted) return;
-    this.wanted = true;
-    this.spawn();
-    emit();
-  },
+  setStatus(s) { this.status = s; emit(); },
 
-  spawn() {
-    if (!this.wanted || this.rec) return;
+  ensureRec() {
+    if (this.rec) return this.rec;
     const r = new SR();
     r.lang = LANG;
-    r.continuous = false;       // iOS ends sessions on its own anyway; we restart in onend
+    r.continuous = true;        // fewer restarts where supported; iOS still ends sessions, so we restart in onend
     r.interimResults = true;    // react before the recogniser finalises
     r.maxAlternatives = 3;
 
+    r.onstart = () => { this.live = true; this.setStatus('listening'); };
+    r.onaudiostart = () => { this.live = true; this.setStatus('listening'); };
     r.onresult = (e) => {
-      let text = '';
+      if (!this.wanted) return;
+      // look only at the newest results so old words in a continuous session can't re-trigger
       const texts = [];
-      for (let i = 0; i < e.results.length; i++) {
+      let latest = '';
+      for (let i = e.resultIndex; i < e.results.length; i++) {
         const res = e.results[i];
-        text += res[0].transcript;
+        latest += res[0].transcript;
         for (let j = 0; j < res.length; j++) texts.push(res[j].transcript);
       }
-      texts.unshift(text);
-      E.transcript = text.trim();
+      texts.unshift(latest);
+      E.transcript = latest.trim() || E.transcript;
       const cmd = matchCommand(texts);
       if (cmd) {
         E.heardCommand = cmd;
-        this.stop();          // a fresh recogniser starts later, so one utterance can't fire twice
+        this.stop();
         onVoiceCommand(cmd);
       }
       emit();
@@ -520,43 +523,87 @@ const Listener = {
         this.blocked = true;
         this.wanted = false;
         E.note = 'Mic or speech recognition was blocked. Check Siri is on and mic access is allowed. The buttons still work.';
-        emit();
-      } else if (e.error !== 'no-speech' && e.error !== 'aborted') {
-        E.transcript = '(recogniser: ' + e.error + ')';
-        emit();
       }
+      this.setStatus('error: ' + e.error);
     };
     r.onend = () => {
-      if (this.rec === r) this.rec = null;
-      if (!this.wanted) return;
-      // restart while still wanted, backing off if it keeps failing fast
-      const quick = performance.now() - this.startedAt < 1000;
+      this.running = false;
+      this.live = false;
+      if (!this.wanted) { this.setStatus('off'); return; }
+      // iOS ends sessions by itself – restart while still wanted (short, capped back-off if it fails fast)
+      const quick = performance.now() - this.startedAt < 800;
       this.quickEnds = quick ? this.quickEnds + 1 : 0;
-      const delay = quick ? Math.min(3000, 200 * 2 ** this.quickEnds) : 100;
-      clearTimeout(this.retryTimer);
-      this.retryTimer = setTimeout(() => this.spawn(), delay);
+      const delay = quick ? Math.min(500, 80 * this.quickEnds) : 0;
+      this.setStatus(quick ? 'restarting…' : 'restarting');
+      clearTimeout(this.restartTimer);
+      this.restartTimer = setTimeout(() => this.begin(), delay);
     };
+    this.rec = r;
+    return r;
+  },
+
+  start() {
+    if (!this.available()) return;
+    this.wanted = true;
+    this.begin();
+    emit();
+  },
+
+  begin() {
+    if (!this.wanted) return;
+    if (this.running) {
+      // never start while a session is still open/closing; but if iOS never sent onend after
+      // an abort, don't stay stuck – treat it as ended after 1.5 s
+      if (this.abortedAt && performance.now() - this.abortedAt > 1500) { this.running = false; this.live = false; }
+      else {
+        clearTimeout(this.restartTimer);
+        this.restartTimer = setTimeout(() => this.begin(), 300);
+        return;
+      }
+    }
+    const r = this.ensureRec();
     try {
       r.start();
-      this.rec = r;
+      this.running = true;
+      this.abortedAt = 0;
       this.startedAt = performance.now();
+      this.restarts++;
+      this.setStatus('starting');
+      this.busyCount = 0;
     } catch (err) {
-      clearTimeout(this.retryTimer);
-      this.retryTimer = setTimeout(() => this.spawn(), 500);
+      // InvalidStateError: previous session hasn't fully ended yet – try again shortly.
+      // If it keeps refusing, the recogniser is wedged: replace it with a fresh one.
+      this.busyCount = (this.busyCount || 0) + 1;
+      if (this.busyCount >= 3) { this.discardRec(); this.busyCount = 0; this.setStatus('new recogniser'); }
+      else this.setStatus('busy, retrying');
+      clearTimeout(this.restartTimer);
+      this.restartTimer = setTimeout(() => this.begin(), 200);
+    }
+  },
+
+  discardRec() {
+    const r = this.rec;
+    this.rec = null;
+    this.running = false;
+    this.live = false;
+    this.abortedAt = 0;
+    if (r) {
+      r.onstart = r.onaudiostart = r.onresult = r.onerror = r.onend = null;
+      try { r.abort(); } catch (e) { /* ignore */ }
     }
   },
 
   stop() {
-    const wasActive = this.wanted || this.rec;
+    const was = this.wanted;
     this.wanted = false;
-    clearTimeout(this.retryTimer);
-    if (this.rec) {
-      const r = this.rec;
-      this.rec = null;
-      r.onresult = r.onerror = r.onend = null;
-      try { r.abort(); } catch (e) { /* ignore */ }
+    clearTimeout(this.restartTimer);
+    this.live = false;
+    if (this.rec && this.running) {
+      if (!this.abortedAt) this.abortedAt = performance.now();
+      try { this.rec.abort(); } catch (e) { /* ignore */ }
+      // `running` is cleared in onend; begin() waits for that
     }
-    if (wasActive) emit();
+    if (was) emit();
   },
 };
 
@@ -661,7 +708,10 @@ function buildSnap() {
     heardCommand: E.heardCommand,
     note: E.note,
     micBlocked: Listener.blocked,
-    listening: Listener.wanted,
+    listening: Listener.wanted && Listener.live,   // iOS has actually started capturing
+    micWanted: Listener.wanted,
+    micStatus: Listener.status,
+    micRestarts: Listener.restarts,
     canListen: canVoiceStart(),
     commandsOn: voiceCommandsOn(),
     stopConfirm: E.stopConfirmUntil > performance.now(),
@@ -1152,6 +1202,8 @@ function Settings({ onPhrases }) {
               checked=${!!s.voiceStart && !!SR} disabled=${!SR} onChange=${v => set('voiceStart', v)} />
             <${Toggle} label="Voice commands" hint=${SR ? 'Say pause, skip, stop or resume. Keeps the mic on during a session' : 'Not available in this browser'}
               checked=${!!s.voiceCommands && !!SR} disabled=${!SR} onChange=${v => set('voiceCommands', v)} />
+            <${Toggle} label="Show mic diagnostics" hint="Small status line on the session screen, for troubleshooting"
+              checked=${!!s.micDebug} onChange=${v => set('micDebug', v)} />
           </div>
           <button type="button" onClick=${() => { Speech.unlock(); Speech.speak('10 seconds. Keep going!', { interrupt: true }); }}
             className=${cx(btnBase, glass, 'w-full h-14 text-base')}>
@@ -1641,11 +1693,12 @@ function Session({ onExit }) {
               <div className=${cx('inline-flex items-center gap-2 px-4 py-2 rounded-full border text-[15px] font-semibold transition',
                 s.listening ? 'border-white/15 bg-white/[0.06] text-white' : 'border-white/5 text-zinc-500')}>
                 <${Icon} name="mic" className=${cx('w-4 h-4', s.listening && 'breathe')} />
-                ${s.listening ? (armed && s.canListen ? 'Listening… say GO' : 'Listening… ' + micHint) : 'Mic off while I talk…'}
+                ${s.listening ? (armed && s.canListen ? 'Listening… say GO' : 'Listening… ' + micHint) : s.micWanted ? 'Starting mic…' : 'Mic off while I talk…'}
               </div>
               ${micExtra && html`<div className="text-xs text-zinc-500 -mt-1">${micExtra}</div>`}`}
             ${s.transcript && html`<div className="text-zinc-300 italic text-[15px] max-w-full truncate">Heard: “${s.transcript}”</div>`}
             ${s.note && html`<div className="text-amber-200/90 text-sm max-w-sm">${s.note}</div>`}
+            ${store.settings.micDebug && active && html`<div className="text-[11px] font-mono text-zinc-500">mic: ${s.micStatus || '–'} · starts ${s.micRestarts}</div>`}
             ${s.micBlocked && active && html`
               <button onClick=${retryMic} className=${cx(btnBase, glass, 'h-11 px-4 text-sm')}>
                 <${Icon} name="mic" className="w-4 h-4" /> Retry mic
