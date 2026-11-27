@@ -394,11 +394,7 @@ const Speech = {
     if (!Listener.keepRunning()) Listener.stop();
     clearTimeout(this.idleTimer);
     if (!HAS_TTS) { if (onDone) setTimeout(onDone, 0); this.scheduleIdle(); return; }
-    if (interrupt) {
-      // Only cancel if something is actually playing: Safari can drop a phrase started right after cancel().
-      if (speechSynthesis.speaking || speechSynthesis.pending) this.cancel();
-      else Array.from(this.finishers).forEach(f => f());
-    }
+    if (interrupt) this.cancel();
     const s = store.settings;
     const rate = Number(s.rate) || 1;
     let u = null;
@@ -435,6 +431,10 @@ const Speech = {
     };
 
     const utter = () => {
+      if (finished) return;
+      // Safari clips or drops a phrase started within ~0.1 s of cancel(): give it a moment
+      const gap = 150 - (performance.now() - this.lastCancelAt);
+      if (gap > 0) { setTimeout(utter, gap); return; }
       u = new SpeechSynthesisUtterance(text);
       const v = this.selectedVoice();
       if (v) { u.voice = v; u.lang = v.lang; } else { u.lang = LANG; }
@@ -448,7 +448,7 @@ const Speech = {
       clearTimeout(timer);
       timer = setTimeout(finish, 2000 + (text.length * 90) / rate);
       clearTimeout(watchdog);
-      watchdog = setTimeout(check, 1500);
+      watchdog = setTimeout(check, 900);
       if (speechSynthesis.paused) speechSynthesis.resume();
       speechSynthesis.speak(u);
     };
@@ -464,8 +464,13 @@ const Speech = {
     this.idleTimer = setTimeout(afterSpeech, 450);
   },
 
+  lastCancelAt: 0,
+  /** Cancel only if something is actually playing (Safari clips/drops a phrase started right after cancel). */
   cancel() {
-    if (HAS_TTS) speechSynthesis.cancel();
+    if (HAS_TTS && (speechSynthesis.speaking || speechSynthesis.pending)) {
+      speechSynthesis.cancel();
+      this.lastCancelAt = performance.now();
+    }
     // iOS doesn't always fire onend/onerror for cancelled utterances – settle them ourselves
     Array.from(this.finishers).forEach(f => f());
   },
@@ -1103,7 +1108,12 @@ function tickWorking() {
     const left = ex.hold - markT;
     const fresh = t - markT < 1.5;                // skip stale marks after a stall
     const clashes = useCountdown && left <= 4.5;  // leave room for 3-2-1
-    if (fresh && !clashes && left >= 1) Speech.speak(calloutText(markT, left));
+    if (fresh && !clashes && left >= 1) {
+      // must be finished before "3" (or before the hold ends if there's no countdown)
+      const budget = left - (useCountdown ? 3.4 : 0.6);
+      const text = calloutText(markT, left, budget);
+      if (text) Speech.speak(text);
+    }
   }
 }
 
@@ -1137,11 +1147,22 @@ function nextPhrase() {
   return phraseBag.last;
 }
 
-function calloutText(elapsed, left) {
+/** Rough spoken length in seconds (≈2.6 words/s at rate 1, plus a little start-up). */
+function speechSeconds(text) {
+  const words = text.split(/\s+/).filter(Boolean).length;
+  return (0.4 + words / 2.6) / (Number(store.settings.rate) || 1);
+}
+
+/** Time plus an encouragement phrase – or just the time if the phrase wouldn't fit in `budget` seconds. */
+function calloutText(elapsed, left, budget = Infinity) {
   const time = store.settings.announce === 'remaining' ? `${spokenTime(left)} left.` : `${spokenTime(elapsed)}.`;
+  if (speechSeconds(time) > budget) return '';
   const p = nextPhrase();
   if (!p) return time;
-  return `${time} ${p}${/[.!?]$/.test(p) ? '' : '!'}`;
+  const full = `${time} ${p}${/[.!?]$/.test(p) ? '' : '!'}`;
+  if (speechSeconds(full) <= budget) return full;
+  phraseBag.items.unshift(p);   // didn’t fit: put it back at the end of this round
+  return time;
 }
 
 document.addEventListener('visibilitychange', () => {
