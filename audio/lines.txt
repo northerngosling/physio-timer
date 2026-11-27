@@ -1,0 +1,34 @@
+rep|Rep
+one|One
+two|Two
+three|Three
+four|Four
+five|Five
+six|Six
+seven|Seven
+eight|Eight
+nine|Nine
+ten|Ten
+of|of
+readyWhenYouAre|Ready when you are
+tapStartWhenReady|Tap start when ready.
+count3|Three,
+count2|Two,
+count1|One!
+paused|Paused. Say resume when you're ready.
+skipped|Skipped.
+stopped|Stop the session? Say stop again to end, or resume to carry on.
+go|Go!
+tenSeconds|Ten seconds.
+fifteenSeconds|Fifteen Seconds
+twentySeconds|Twenty seconds.
+thirtySeconds|Thirty seconds.
+fortySeconds|Forty seconds.
+fiftySeconds|Fifty seconds.
+rest|Rest for
+getReady|Get ready!
+routineComplete|Routine complete!
+greatWork|Great work today
+resuming|Resuming
+sessionStopped|Session stopped. See you next time.
+testVoice|10 seconds. Keep going!

@@ -1,0 +1,2037 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#07070a">
+<title>Physio Timer – audio test</title>
+
+<!-- Home Screen web app -->
+<link rel="apple-touch-icon" href="../icons/icon-180.png">
+<link rel="icon" type="image/png" sizes="192x192" href="../icons/icon-192.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Physio test">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+
+<!-- Tailwind CSS v4 (browser build: compiles classes at runtime, incl. ones React adds later) -->
+<script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4.3.5" crossorigin></script>
+<style type="text/tailwindcss">
+  @theme {
+    --font-rounded: ui-rounded, "SF Pro Rounded", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+    --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+  }
+</style>
+
+<!-- Plain CSS: things Tailwind can't express (animated custom properties, gradient text, SVG stops) -->
+<style>
+  @property --c1 { syntax: '<color>'; inherits: true; initial-value: #fbbf24; }
+  @property --c2 { syntax: '<color>'; inherits: true; initial-value: #fb7185; }
+
+  html, body { background: #07070a; color: #fafafa; margin: 0; }
+  /* no rubber-band bounce: feels like a native app, and stops the session screen sliding around */
+  html, body { overscroll-behavior: none; }
+  body { -webkit-text-size-adjust: 100%; -webkit-tap-highlight-color: transparent; }
+  /* no text-selection / long-press callouts on controls */
+  button, [role="switch"], [role="radio"] { touch-action: manipulation; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  .no-select { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+
+  .phase-root { transition: --c1 .7s ease, --c2 .7s ease; }
+  .accent-bg   { background-image: linear-gradient(135deg, var(--c1), var(--c2)); color: #0b0b0f; }
+  .accent-text { background-image: linear-gradient(135deg, var(--c1), var(--c2)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .accent-glow { box-shadow: 0 18px 50px -18px var(--c1); }
+  .accent-dot  { background: var(--c1); }
+  .accent-ring { box-shadow: 0 0 0 2px var(--c1); }
+  .phase-glow  { background: radial-gradient(70% 50% at 50% 38%, color-mix(in srgb, var(--c1) 24%, transparent), transparent 72%),
+                             radial-gradient(60% 40% at 50% 100%, color-mix(in srgb, var(--c2) 14%, transparent), transparent 70%); }
+  .ring-svg    { filter: drop-shadow(0 0 16px color-mix(in srgb, var(--c1) 55%, transparent)); }
+  .stop1 { stop-color: var(--c1); }
+  .stop2 { stop-color: var(--c2); }
+
+  .brand-bg   { background-image: linear-gradient(135deg, #c4b5fd, #f0abfc 55%, #fda4af); color: #0b0b0f; }
+  .brand-text { background-image: linear-gradient(135deg, #ddd6fe, #f0abfc 55%, #fda4af); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .brand-glow { box-shadow: 0 16px 40px -16px #e879f9; }
+  .home-glow  { background: radial-gradient(50% 35% at 15% 0%, rgba(167,139,250,.22), transparent 70%),
+                            radial-gradient(45% 30% at 100% 25%, rgba(244,114,182,.14), transparent 70%),
+                            radial-gradient(60% 40% at 50% 100%, rgba(56,189,248,.10), transparent 70%); }
+
+  @keyframes breathe { 0%,100% { transform: scale(1); opacity: 1; } 50% { transform: scale(1.35); opacity: .45; } }
+  .breathe { animation: breathe 1.3s ease-in-out infinite; }
+  @keyframes rise { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: none; } }
+  .rise { animation: rise .35s ease-out both; }
+  @media (prefers-reduced-motion: reduce) {
+    .breathe, .rise { animation: none; }
+    .phase-root { transition: none; }
+  }
+
+  input[type=number]::-webkit-inner-spin-button, input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+  input[type=number] { -moz-appearance: textfield; }
+  input[type=range] { accent-color: #e879f9; }
+  select { background-image: none; }
+
+  #boot { display: flex; min-height: 100vh; align-items: center; justify-content: center; font: 600 18px -apple-system, system-ui, sans-serif; color: #a1a1aa; padding: 24px; text-align: center; }
+</style>
+</head>
+<body class="font-sans antialiased">
+<div id="root"><div id="boot">Loading…</div></div>
+
+<!-- React 18 (UMD) + htm: JSX-like templates with no in-browser Babel compile step -->
+<script src="https://cdn.jsdelivr.net/npm/react@18.3.1/umd/react.production.min.js" crossorigin></script>
+<script src="https://cdn.jsdelivr.net/npm/react-dom@18.3.1/umd/react-dom.production.min.js" crossorigin></script>
+<script src="https://cdn.jsdelivr.net/npm/htm@3.1.1/dist/htm.umd.js" crossorigin></script>
+
+<script>
+'use strict';
+if (!window.React || !window.ReactDOM || !window.htm) {
+  document.getElementById('boot').textContent =
+    'Couldn’t load React from the CDN. Check your internet connection and reload.';
+  throw new Error('CDN scripts missing');
+}
+
+const { useState, useEffect, useRef, useSyncExternalStore, useCallback } = React;
+const html = htm.bind(React.createElement);
+const cx = (...a) => a.filter(Boolean).join(' ');
+
+/* =========================================================================
+   Feature detection
+   ========================================================================= */
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition || null;
+const AC = window.AudioContext || window.webkitAudioContext || null;
+const HAS_TTS = !!AC;   // audio test: "speech" means pre-recorded clips played with Web Audio
+const HAS_WAKE_LOCK = 'wakeLock' in navigator;
+const IS_STANDALONE = window.navigator.standalone === true ||
+  (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
+// navigator.standalone only exists on iOS/iPadOS Safari: false = in a Safari tab
+const IS_IOS_SAFARI_TAB = window.navigator.standalone === false;
+const LANG = /^en/i.test(navigator.language || '') ? navigator.language : 'en-US';
+
+/* =========================================================================
+   Data model + storage
+   ========================================================================= */
+const STORAGE_KEY = 'physioTimer.audioTest.v1';   // kept apart from the main app's routines and settings
+// Global encouragement phrases (editable in Settings). Kept short so they fit between call-outs.
+const DEFAULT_PHRASES = [
+  'Keep going, you magnificent creature!',
+  'Your knee just sent you a thank-you card.',
+  'Nice and steady, like a sleepy tortoise.',
+  'Somewhere, a physio is smiling.',
+  'You are a superhero in slow motion.',
+  'Hold it like it owes you money.',
+  'Breathe. Muscles love oxygen.',
+  'Legends are made of moments like this.',
+  'That joint is getting smug.',
+  'Steady as a cat on a warm windowsill.',
+  'You have got this. The timer has not.',
+  'Tendons, assemble!',
+  'Rome was not built in a day, but it did do its exercises.',
+  'Your future self is doing a happy dance.',
+  'Calm, strong, and slightly fabulous.',
+  'If this were an Olympic sport, you would medal.',
+  'Keep calm and carry on holding.',
+  'Your quads are writing poetry about you.',
+  'The sofa misses you, but it will cope.',
+  'Hold steady, captain!',
+  'Rumour has it you are unstoppable.',
+  'Wobbling is just dancing in disguise.',
+  'Strong like coffee. Smooth like jazz.',
+  'One small hold for you, one giant leap for your leg.',
+  'You are the boss of this joint. Literally.',
+  'Muscles activated. Excuses deactivated.',
+  'Breathe in confidence. Breathe out biscuits.',
+  'Look at you, doing the thing!',
+  'Nice and slow. Sloths would be proud.',
+  'This is your muscles’ favourite song.',
+  'Hold it like a winning lottery ticket.',
+  'You are doing brilliantly. I checked.',
+  'Gravity is no match for you.',
+  'Steady limbs, steady mind, steady legend.',
+  'Keep going. Snacks await the victorious.',
+  'Your ligaments just high-fived.',
+  'That is the stuff!',
+  'Even the timer is impressed.',
+  'You are stronger than a Monday morning.',
+  'Stay with it, champion.',
+  'Every second counts. I am counting them.',
+  'Joints of steel, heart of gold.',
+  'You make this look easy. It is not.',
+  'Hold firm, like a stubborn jar lid.',
+  'Breathe. You are not defusing a bomb.',
+  'Somewhere, a tiny violin plays for your quads.',
+  'That is how it is done!',
+  'You are a finely tuned machine. Mostly.',
+  'Patience, young grasshopper.',
+  'The physio will never know you nearly stopped.',
+  'Your body is installing an update.',
+  'Strength loading. Please wait.',
+  'You are crushing it. Gently.',
+  'Think of a beach. Now hold.',
+  'Your muscles are filing a glowing report.',
+  'A tower of strength. A slightly wobbly tower.',
+  'Excellent form. Ten out of ten.',
+  'Hold the line!',
+  'You could do this in your sleep. Please do not.',
+  'Mighty oaks were once stubborn acorns.',
+  'Your knee would like to thank the academy.',
+  'Steady on, superstar.',
+  'The cat is watching. Look impressive.',
+  'Progress, one heroic second at a time.',
+  'Channel your inner mountain.',
+  'Fantastic. Truly fantastic.',
+  'This joint venture is going really well.',
+  'You are on a roll. Not literally, stay put.',
+  'This is what greatness feels like. Slightly achy.',
+  'You have survived flat-pack furniture. You can survive this.',
+  'Breathe like a yoga teacher on holiday.',
+  'You are writing your comeback story.',
+  'Nearly there. Probably. I am a timer, not a fortune teller.',
+  'Strong is the new knee.',
+  'Hold it. Own it. Rock it.',
+  'Slow and steady wins the race.',
+  'You are the reason physios love their job.',
+  'Muscles are just enthusiasm with a gym membership.',
+  'Stay strong. The kettle is on standby.',
+  'Hold steady, like a heron on one leg.',
+  'Doing great. Do not let it go to your head.',
+  'You are more stable than my Wi-Fi.',
+  'Feel that? That is improvement knocking.',
+  'Keep going. The tea will not drink itself.',
+  'Cool as a cucumber. A very strong cucumber.',
+  'Absolutely textbook.',
+  'Your physio would frame this moment.',
+  'Hold it like you are carrying the last slice of cake.',
+  'Strength is quietly building. Shh.',
+  'You are an absolute marvel.',
+  'Hold strong, brave adventurer.',
+  'One more second of awesome. And another.',
+  'Those muscles are listening. Keep it up.',
+  'Smooth, steady, superb.',
+  'Your body is having a growth spurt. Of strength.',
+  'Brilliant. Keep doing exactly that.',
+  'If joints could cheer, yours would be shouting.',
+  'You are not shaking. You are vibrating with power.',
+  'Home straight. Possibly. Keep going anyway.',
+  'You are doing amazing. That is not a script. Well, it is.',
+];
+const DEFAULT_SETTINGS = { voiceURI: '', rate: 1, volume: 1, countdown: true, announce: 'elapsed', voiceStart: true, voiceCommands: true, keepMicOpen: true, refreshMic: true, micDebug: true, phrases: DEFAULT_PHRASES };
+
+function cleanPhrases(list) {
+  return (Array.isArray(list) ? list : []).map(s => String(s).trim()).filter(Boolean);
+}
+
+function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 8); }
+function clone(o) { return JSON.parse(JSON.stringify(o)); }
+function clampInt(value, fallback, min, max) {
+  const n = parseInt(value, 10);
+  if (Number.isNaN(n)) return fallback;
+  return Math.min(max, Math.max(min, n));
+}
+
+// Note: older saved exercises had their own `phrases` list; it's dropped here (phrases are global now).
+function makeExercise(o = {}) {
+  return {
+    id: o.id || uid(),
+    name: String(o.name || 'Exercise').trim() || 'Exercise',
+    hold: clampInt(o.hold, 30, 1, 3600),
+    reps: clampInt(o.reps, 5, 1, 100),
+    rest: clampInt(o.rest, 15, 0, 3600),
+    interval: clampInt(o.interval, 10, 3, 600),
+    mode: o.mode === 'auto' ? 'auto' : 'go',
+  };
+}
+function makeRoutine(o = {}) {
+  const exercises = Array.isArray(o.exercises) && o.exercises.length ? o.exercises.map(makeExercise) : [makeExercise()];
+  return { id: o.id || uid(), name: String(o.name || 'Routine').trim() || 'Routine', exercises };
+}
+function seedRoutine() {
+  return makeRoutine({ name: 'Knee holds', exercises: [{ name: 'Knee hold', hold: 30, reps: 5, rest: 15, interval: 10, mode: 'go' }] });
+}
+
+const store = {
+  data: null,
+  version: 0,
+  listeners: new Set(),
+  load() {
+    let raw = null;
+    try { raw = JSON.parse(localStorage.getItem(STORAGE_KEY)); } catch (e) { raw = null; }
+    const d = raw && typeof raw === 'object' ? raw : {};
+    this.data = {
+      routines: Array.isArray(d.routines) ? d.routines.map(makeRoutine) : [seedRoutine()],
+      settings: Object.assign({}, DEFAULT_SETTINGS, d.settings || {}),
+      tipSeen: !!d.tipSeen,
+      homeHintDismissed: !!d.homeHintDismissed,
+      phraseBag: Array.isArray(d.phraseBag) ? d.phraseBag.map(String) : null,   // rest of the current shuffle
+      lastPhrase: typeof d.lastPhrase === 'string' ? d.lastPhrase : '',
+    };
+    const s = this.data.settings;
+    s.phrases = Array.isArray(s.phrases) ? cleanPhrases(s.phrases) : DEFAULT_PHRASES.slice();
+    // one-off migration: strip the old per-exercise phrase lists from saved routines
+    const hadOldPhrases = Array.isArray(d.routines) &&
+      d.routines.some(r => r && Array.isArray(r.exercises) && r.exercises.some(e => e && 'phrases' in e));
+    if (!raw || hadOldPhrases) this.save();
+  },
+  save() {
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(this.data)); }
+    catch (e) { toast('Couldn’t save – storage unavailable (Private Browsing?)'); }
+    this.version++;
+    this.listeners.forEach(f => f());
+  },
+  subscribe: (fn) => { store.listeners.add(fn); return () => store.listeners.delete(fn); },
+  getVersion: () => store.version,
+  get settings() { return this.data.settings; },
+  routine(id) { return this.data.routines.find(r => r.id === id); },
+};
+
+/* tiny toast bus */
+const toastBus = { msg: '', listeners: new Set(), timer: 0 };
+function toast(msg) {
+  toastBus.msg = msg;
+  toastBus.listeners.forEach(f => f(msg));
+  clearTimeout(toastBus.timer);
+  toastBus.timer = setTimeout(() => toastBus.listeners.forEach(f => f('')), 2600);
+}
+
+/* =========================================================================
+   Offline support + updates
+   - sw.js caches the app and CDN libraries so it opens without signal.
+   - A Home Screen app has no reload button and iOS resumes it from memory, so when the app
+     comes back to the front (and no session is running) we check whether index.html changed
+     on the server and offer a one-tap reload.
+   ========================================================================= */
+const CAN_USE_SW = false;   // audio test: no service worker, no update checks
+if (CAN_USE_SW) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('./sw.js').catch(err => console.warn('Service worker failed', err));
+  });
+}
+// Ask for durable storage so iOS doesn't evict saved routines under storage pressure.
+if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+
+const Updater = {
+  baseline: null,
+  available: false,
+  listeners: new Set(),
+  subscribe: (fn) => { Updater.listeners.add(fn); return () => Updater.listeners.delete(fn); },
+  getAvailable: () => Updater.available,
+  async hash() {
+    const res = await fetch('./', { cache: 'no-store' });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const digest = await crypto.subtle.digest('SHA-256', await res.arrayBuffer());
+    return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
+  },
+  async check() {
+    if (!CAN_USE_SW || !window.crypto || !crypto.subtle || this.available) return;
+    try {
+      const h = await this.hash();
+      if (this.baseline === null) this.baseline = h;
+      else if (h !== this.baseline) { this.available = true; this.listeners.forEach(f => f()); }
+    } catch (e) { /* offline – try again next time */ }
+  },
+};
+Updater.check(); // record the version we're running
+
+function reloadApp() { location.reload(); }
+
+/* =========================================================================
+   Helpers
+   ========================================================================= */
+function fmtClock(sec) {
+  sec = Math.max(0, Math.ceil(sec));
+  if (sec < 60) return String(sec);
+  return Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0');
+}
+function spokenTime(sec) {
+  const m = Math.floor(sec / 60), s = sec % 60;
+  const parts = [];
+  if (m) parts.push(m + (m === 1 ? ' minute' : ' minutes'));
+  if (s || !m) parts.push(s + (s === 1 ? ' second' : ' seconds'));
+  return parts.join(' ');
+}
+function routineMinutes(r) {
+  const secs = r.exercises.reduce((t, e) => t + e.hold * e.reps + e.rest * (e.reps - 1), 0);
+  return Math.max(1, Math.round(secs / 60));
+}
+
+/* =========================================================================
+   Speech output – AUDIO TEST: pre-recorded clips from ../audio/clips, played with Web Audio.
+   No speechSynthesis at all. Clips are decoded up front, their leading/trailing silence is
+   trimmed, and a phrase is several clips scheduled back-to-back on the audio clock
+   (e.g. "go" + "rep" + "two" + "of" + "five").
+   ========================================================================= */
+const CLIP_DIR = '../audio/clips/';
+const NUM_CLIPS = ['', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'];
+const SECONDS_CLIPS = { 10: 'tenSeconds', 15: 'fifteenSeconds', 20: 'twentySeconds', 30: 'thirtySeconds', 40: 'fortySeconds', 50: 'fiftySeconds' };
+const CLIP_NAMES = [
+  'rep', 'of', ...NUM_CLIPS.slice(1), ...Object.values(SECONDS_CLIPS),
+  'readyWhenYouAre', 'tapStartWhenReady', 'count3', 'count2', 'count1', 'go',
+  'paused', 'resuming', 'skipped', 'stopped', 'sessionStopped',
+  'rest', 'getReady', 'routineComplete', 'greatWork', 'testVoice',
+];
+
+/** "Rep 2 of 5". Drops the parts whose number has no clip (only one to ten are recorded). */
+function repClips(rep, reps) {
+  const has = (n) => NUM_CLIPS[n] && Speech.has(NUM_CLIPS[n]);
+  if (!has(rep)) return [];
+  return ['rep', NUM_CLIPS[rep], ...(has(reps) ? ['of', NUM_CLIPS[reps]] : [])];
+}
+
+function decodeAudio(ctx, data) {
+  // callback form too: older Safari has no promise version
+  return new Promise((resolve, reject) => {
+    const p = ctx.decodeAudioData(data, resolve, reject);
+    if (p && p.then) p.then(resolve, reject);
+  });
+}
+
+/** Cut the silence `say` puts around each clip, so stitched phrases don't have gaps. */
+function trimSilence(ctx, buf, threshold = 0.012) {
+  const chans = Array.from({ length: buf.numberOfChannels }, (_, i) => buf.getChannelData(i));
+  const loud = (i) => chans.some(c => Math.abs(c[i]) > threshold);
+  let a = 0, b = buf.length - 1;
+  while (a < b && !loud(a)) a++;
+  while (b > a && !loud(b)) b--;
+  a = Math.max(0, a - Math.round(0.02 * buf.sampleRate));               // keep a hair before…
+  b = Math.min(buf.length - 1, b + Math.round(0.08 * buf.sampleRate));  // …and a little tail after
+  if (b <= a) return buf;
+  const out = ctx.createBuffer(buf.numberOfChannels, b - a + 1, buf.sampleRate);
+  chans.forEach((c, i) => out.getChannelData(i).set(c.subarray(a, b + 1)));
+  return out;
+}
+
+const Speech = {
+  ctx: null,
+  gain: null,
+  buffers: {},
+  missing: [],
+  loaded: false,
+  loading: null,
+  sources: new Set(),
+  queueEnd: 0,         // audio-clock time the last scheduled clip ends
+  lastText: '',
+
+  voices() { return []; },
+  has(name) { return !!this.buffers[name]; },
+  /** Exact length in seconds of a clip sequence. */
+  duration(keys) { return keys.reduce((t, k) => t + (this.buffers[k] ? this.buffers[k].duration : 0), 0); },
+
+  ensureCtx() {
+    if (!this.ctx && AC) {
+      this.ctx = new AC();
+      this.gain = this.ctx.createGain();
+      this.gain.connect(this.ctx.destination);
+    }
+    return this.ctx;
+  },
+
+  /** Fetch and decode every clip (called at start-up; the context can decode while suspended). */
+  load() {
+    if (this.loading) return this.loading;
+    const ctx = this.ensureCtx();
+    if (!ctx) return (this.loading = Promise.resolve());
+    this.loading = Promise.all(CLIP_NAMES.map(async (name) => {
+      try {
+        const res = await fetch(CLIP_DIR + encodeURIComponent(name) + '.m4a');
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        this.buffers[name] = trimSilence(ctx, await decodeAudio(ctx, await res.arrayBuffer()));
+      } catch (e) {
+        this.missing.push(name);
+      }
+    })).then(() => {
+      this.loaded = true;
+      if (this.missing.length) {
+        console.warn('Missing audio clips:', this.missing.join(', '));
+        toast('Missing clips: ' + this.missing.join(', '));
+      }
+      emit();
+    });
+    return this.loading;
+  },
+
+  /** Call synchronously inside a tap handler: iOS only starts Web Audio after a user gesture. */
+  unlocked: false,
+  unlock() {
+    const ctx = this.ensureCtx();
+    if (!ctx) return;
+    this.unlocked = true;
+    if (ctx.state !== 'running') ctx.resume().catch(() => {});
+    // a silent one-sample buffer, started from the tap, is what really unlocks older iOS
+    const src = ctx.createBufferSource();
+    src.buffer = ctx.createBuffer(1, 1, ctx.sampleRate);
+    src.connect(ctx.destination);
+    src.start(0);
+    this.load();
+  },
+
+  pending: 0,          // clip sequences queued or playing
+  quietUntil: 0,       // ignore what the mic hears until this time (our own voice / echo)
+  /** True while we're talking or just finished – anything heard now is probably us. */
+  isBusy() { return this.pending > 0 || performance.now() < this.quietUntil; },
+  finishers: new Set(),
+  idleTimer: 0,
+
+  /** Play a sequence of clip names back-to-back. onDone fires exactly once. */
+  speak(keys, { interrupt = false, onDone = null } = {}) {
+    if (typeof keys === 'string') keys = [keys];
+    const bufs = keys.map(k => this.buffers[k]).filter(Boolean);
+    const ctx = this.ctx;
+    if (interrupt) this.cancel();
+    if (!ctx || !bufs.length) {
+      if (onDone) setTimeout(onDone, 0);
+      if (this.pending === 0) syncListening();
+      return;
+    }
+    // Keep-mic mode: recognition keeps running and what it hears is ignored while we talk.
+    if (!Listener.keepRunning()) Listener.stop();
+    clearTimeout(this.idleTimer);
+    if (ctx.state !== 'running') ctx.resume().catch(() => {});
+    this.gain.gain.value = Math.min(1, Math.max(0, Number(store.settings.volume)));
+
+    let t = Math.max(ctx.currentTime + 0.03, this.queueEnd);
+    const srcs = bufs.map(b => {
+      const src = ctx.createBufferSource();
+      src.buffer = b;
+      src.connect(this.gain);
+      src.start(t);
+      t += b.duration;
+      this.sources.add(src);
+      return src;
+    });
+    this.queueEnd = t;
+    this.lastText = keys.join(' ');
+
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      srcs.forEach(src => this.sources.delete(src));
+      this.finishers.delete(finish);
+      this.pending = Math.max(0, this.pending - 1);
+      if (this.pending === 0) this.quietUntil = performance.now() + 900;
+      if (onDone) onDone();
+      if (this.pending === 0) this.scheduleIdle();
+    };
+    srcs[srcs.length - 1].onended = finish;
+    // safety net in case onended never fires (e.g. the context was interrupted)
+    const timer = setTimeout(finish, (t - ctx.currentTime) * 1000 + 1500);
+    this.finishers.add(finish);
+    this.pending++;
+  },
+
+  /** When playback has finished, give the speaker a moment to go quiet, then let the mic back on. */
+  scheduleIdle() {
+    clearTimeout(this.idleTimer);
+    this.idleTimer = setTimeout(afterSpeech, 450);
+  },
+
+  cancel() {
+    this.sources.forEach(src => { try { src.onended = null; src.stop(); } catch (e) {} });
+    this.sources.clear();
+    this.queueEnd = 0;
+    Array.from(this.finishers).forEach(f => f());
+  },
+};
+Speech.load();
+
+/* =========================================================================
+   Speech input (webkitSpeechRecognition)
+   Runs during a session whenever the app isn't talking: waiting for "go", and listening
+   for "pause", "skip", "stop" and "resume". iOS ends recognition on its own, so it's
+   restarted in onend; `continuous` isn't relied on.
+   ========================================================================= */
+const COMMAND_WORDS = {
+  go:     /\b(go|start)\b/i,
+  resume: /\b(resume|continue|carry on|go|start|unpause)\b/i,
+  pause:  /\b(pause|paws|pores|pause it)\b/i,
+  skip:   /\b(skip|next)\b/i,
+  stop:   /\b(stop|finish|end session)\b/i,
+};
+
+/** Which spoken commands make sense right now, in priority order. */
+function allowedCommands() {
+  const s = store.settings;
+  const cmds = s.voiceCommands ? true : false;
+  if (!isActive()) return [];
+  if (isPaused()) return cmds ? ['stop', 'resume', 'skip'] : [];
+  if (E.phase === 'armed') return [...(cmds ? ['stop', 'skip'] : []), ...(s.voiceStart ? ['go'] : [])];
+  return cmds ? ['stop', 'pause', 'skip'] : [];
+}
+
+function matchCommand(texts) {
+  for (const cmd of allowedCommands()) {
+    if (texts.some(t => COMMAND_WORDS[cmd].test(t))) return cmd;
+  }
+  return null;
+}
+
+/** Should the mic be on right now? */
+function wantListening() {
+  if (!SR || Listener.blocked) return false;
+  if (document.visibilityState !== 'visible') return false;
+  if (Speech.pending > 0 && !Listener.keepRunning()) return false;
+  return allowedCommands().length > 0;
+}
+/** After the app has spoken: on iOS, speech output appears to leave mic capture dead, so
+    (in keep-mic mode) release and re-open the mic and start a fresh recogniser. */
+let refreshToken = 0;
+async function afterSpeech() {
+  if (Listener.keepRunning() && store.settings.refreshMic && isActive()) {
+    const token = ++refreshToken;
+    Listener.log('refresh');
+    Listener.stop();
+    await MicKeeper.reopen();
+    if (token !== refreshToken) return;
+  }
+  syncListening();
+}
+
+function syncListening() {
+  if (wantListening()) Listener.start(); else Listener.stop();
+}
+
+/* Keeps a getUserMedia mic stream open for the whole session. On iOS, once speechSynthesis
+   has spoken, the audio session drops to playback-only and later recognition sessions start
+   but receive no audio. An open capture stream keeps the session in play-and-record mode.
+   Opening it from the "Begin session" tap also makes the permission prompt appear up front. */
+const MicKeeper = {
+  stream: null,
+  ctx: null,           // AudioContext for the level meter (diagnostics)
+  analyser: null,
+  source: null,
+  buf: null,
+  wanted() {
+    const s = store.settings;
+    return !!SR && !!s.keepMicOpen && (s.voiceStart || s.voiceCommands) &&
+      !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+  },
+  isLive() { return !!this.stream && this.stream.getAudioTracks().some(t => t.readyState === 'live'); },
+  /** Call from a tap: an AudioContext can only start after a user gesture on iOS. */
+  primeMeter() {
+    if (!store.settings.micDebug || this.ctx) return;
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    try { this.ctx = new AC(); this.ctx.resume && this.ctx.resume(); } catch (e) { this.ctx = null; }
+  },
+  connectMeter() {
+    if (!this.ctx || !this.stream) return;
+    try {
+      if (this.source) this.source.disconnect();
+      this.source = this.ctx.createMediaStreamSource(this.stream);
+      this.analyser = this.ctx.createAnalyser();
+      this.analyser.fftSize = 512;
+      this.buf = new Float32Array(this.analyser.fftSize);
+      this.source.connect(this.analyser);   // not connected to the speakers
+    } catch (e) { this.analyser = null; }
+  },
+  /** 0..1 loudness of what the mic stream is picking up (diagnostics only). */
+  level() {
+    if (!this.analyser || !this.isLive()) return 0;
+    this.analyser.getFloatTimeDomainData(this.buf);
+    let sum = 0;
+    for (let i = 0; i < this.buf.length; i++) sum += this.buf[i] * this.buf[i];
+    return Math.min(1, Math.sqrt(sum / this.buf.length) * 6);
+  },
+  async open() {
+    if (!this.wanted()) return true;
+    if (this.isLive()) return true;
+    this.close();
+    try {
+      this.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      this.connectMeter();
+      return true;
+    } catch (e) {
+      this.stream = null;
+      return false;
+    }
+  },
+  /** Release and re-acquire the mic – resets iOS's audio capture after speech output. */
+  async reopen() {
+    this.close();
+    return this.open();
+  },
+  close() {
+    if (this.source) { try { this.source.disconnect(); } catch (e) {} this.source = null; }
+    if (this.stream) this.stream.getTracks().forEach(t => t.stop());
+    this.stream = null;
+  },
+};
+
+const Listener = {
+  rec: null,           // current recogniser (a fresh one per recognition session)
+  wanted: false,       // we want the mic on
+  running: false,      // start() called and onend not yet received
+  live: false,         // iOS confirmed it's capturing audio
+  blocked: false,
+  restartTimer: 0,
+  quickEnds: 0,
+  startedAt: 0,
+  abortedAt: 0,
+  restarts: 0,
+  events: [],          // recent recogniser events, shown in the diagnostics line
+  results: 0,          // result events received (diagnostics)
+  ignored: 0,          // result events ignored because the app was talking
+  raw: '',             // latest raw transcript from iOS (diagnostics)
+  lastCmd: '',
+  lastCmdAt: 0,
+  status: '',
+
+  available() { return !!SR && !this.blocked; },
+
+  /** Keep one recognition session running through speech instead of stopping it. */
+  keepRunning() { return MicKeeper.wanted() && (MicKeeper.isLive() || refreshToken > 0); },
+
+  log(ev) {
+    this.events.push(ev);
+    if (this.events.length > 7) this.events.shift();
+    this.status = this.events.join(' › ');
+    emit();
+  },
+
+  start() {
+    if (!this.available()) return;
+    this.wanted = true;
+    this.begin();
+    emit();
+  },
+
+  begin() {
+    if (!this.wanted) return;
+    if (this.running) {
+      // wait for the previous session to close; if iOS never reports onend after an abort, give up on it
+      if (this.abortedAt && performance.now() - this.abortedAt > 1200) this.discard();
+      else {
+        clearTimeout(this.restartTimer);
+        this.restartTimer = setTimeout(() => this.begin(), 250);
+        return;
+      }
+    }
+    const r = new SR();
+    r.lang = LANG;
+    r.continuous = true;        // one long session where supported; iOS may still end it, so we restart in onend
+    r.interimResults = true;    // react before the recogniser finalises
+    r.maxAlternatives = 3;
+    const mine = () => this.rec === r;
+    let heardSomething = false;
+    const base = {};   // result index -> words already handled/ignored (our own voice, past commands)
+    const words = t => t.toLowerCase().replace(/[^\p{L}\p{N}\s']/gu, ' ').split(/\s+/).filter(Boolean);
+
+    r.onstart = () => { if (!mine()) return; this.live = true; this.log('start'); };
+    r.onaudiostart = () => { if (!mine()) return; this.live = true; this.log('audio'); };
+    r.onsoundstart = () => { if (mine()) this.log('sound'); };
+    r.onspeechstart = () => { if (mine()) this.log('speech'); };
+    r.onresult = (e) => {
+      if (!mine() || !this.wanted) return;
+      this.results++;
+      if (!heardSomething) { heardSomething = true; this.log('result'); }
+      const last = e.results[e.results.length - 1];
+      this.raw = last ? last[0].transcript.trim() : '';
+      const ignoring = Speech.isBusy();
+      const texts = [];
+      let fresh = '';
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        const res = e.results[i];
+        const now = words(res[0].transcript);
+        const before = base[i] || [];
+        if (ignoring) { base[i] = now; continue; }            // our own voice
+        // words after the part we've already handled (handles appended, replaced and revised text)
+        let k = 0;
+        while (k < before.length && k < now.length && before[k] === now[k]) k++;
+        const part = now.slice(k).join(' ');
+        if (!part) continue;
+        texts.push(part);
+        if (k === 0) for (let j = 1; j < res.length; j++) texts.push(res[j].transcript);
+        fresh += ' ' + part;
+      }
+      if (ignoring) { this.ignored++; emit(); return; }
+      if (!texts.length) { emit(); return; }
+      E.transcript = fresh.trim();
+      const cmd = matchCommand(texts);
+      const t = performance.now();
+      if (cmd && !(cmd === this.lastCmd && t - this.lastCmdAt < 1500)) {
+        for (let i = 0; i < e.results.length; i++) base[i] = words(e.results[i][0].transcript);
+        this.lastCmd = cmd;
+        this.lastCmdAt = t;
+        E.heardCommand = cmd;
+        this.log('cmd:' + cmd);
+        if (!this.keepRunning()) this.stop();
+        onVoiceCommand(cmd);
+      }
+      emit();
+    };
+    r.onerror = (e) => {
+      if (!mine()) return;
+      if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
+        this.blocked = true;
+        this.wanted = false;
+        E.note = 'Mic or speech recognition was blocked. Check Siri is on and mic access is allowed. The buttons still work.';
+      }
+      this.log('err:' + e.error);
+    };
+    r.onend = () => {
+      if (!mine()) return;
+      this.rec = null;
+      this.running = false;
+      this.live = false;
+      this.log('end');
+      if (!this.wanted) return;
+      // restart while still wanted (short, capped back-off if it keeps ending immediately)
+      const quick = performance.now() - this.startedAt < 800;
+      this.quickEnds = quick ? this.quickEnds + 1 : 0;
+      clearTimeout(this.restartTimer);
+      this.restartTimer = setTimeout(() => this.begin(), quick ? Math.min(500, 80 * this.quickEnds) : 0);
+    };
+
+    try {
+      r.start();
+      this.rec = r;
+      this.running = true;
+      this.abortedAt = 0;
+      this.startedAt = performance.now();
+      this.restarts++;
+    } catch (err) {
+      this.log('start failed');
+      clearTimeout(this.restartTimer);
+      this.restartTimer = setTimeout(() => this.begin(), 300);
+    }
+  },
+
+  discard() {
+    const r = this.rec;
+    this.rec = null;
+    this.running = false;
+    this.live = false;
+    this.abortedAt = 0;
+    if (r) {
+      r.onstart = r.onaudiostart = r.onsoundstart = r.onspeechstart = r.onresult = r.onerror = r.onend = null;
+      try { r.abort(); } catch (e) { /* ignore */ }
+    }
+  },
+
+  stop() {
+    const was = this.wanted;
+    this.wanted = false;
+    this.live = false;
+    clearTimeout(this.restartTimer);
+    if (this.rec && this.running) {
+      if (!this.abortedAt) this.abortedAt = performance.now();
+      // graceful stop (abort() seems to leave iOS recognition broken afterwards)
+      try { this.rec.stop(); } catch (e) { /* ignore */ }
+    }
+    if (was) emit();
+  },
+};
+
+/* =========================================================================
+   Screen Wake Lock
+   ========================================================================= */
+const Wake = {
+  lock: null,
+  wanted: false,
+  async acquire() {
+    this.wanted = true;
+    if (!HAS_WAKE_LOCK || this.lock || document.visibilityState !== 'visible') { emit(); return; }
+    try {
+      const lock = await navigator.wakeLock.request('screen');
+      if (!this.wanted) { lock.release().catch(() => {}); return; }
+      this.lock = lock;
+      lock.addEventListener('release', () => { if (this.lock === lock) this.lock = null; emit(); });
+    } catch (e) {
+      this.lock = null;
+    }
+    emit();
+  },
+  release() {
+    this.wanted = false;
+    if (this.lock) { this.lock.release().catch(() => {}); this.lock = null; }
+    emit();
+  },
+};
+
+/* =========================================================================
+   Session engine – plain JS state machine, React just renders snapshots of it.
+   idle → armed → working → resting → (armed | working) … → done
+   ========================================================================= */
+const E = {
+  phase: 'idle',
+  routine: null,
+  exIndex: 0,
+  rep: 1,
+  phaseStart: 0,        // performance.now() when the current phase began
+  pausedAt: null,
+  pausedTotal: 0,       // ms paused within the current phase
+  lastMark: 0,          // last call-out interval index announced
+  lastCount: Infinity,  // last 3-2-1 number spoken
+  getReadySaid: false,
+  heardCommand: '',     // last voice command recognised (shown on screen)
+  sessionId: 0,         // invalidates async work from a previous session
+  stopConfirmUntil: 0,  // "stop" said once: a second "stop" before this time ends the session
+  transcript: '',
+  note: '',
+  lastSecs: -1,
+};
+
+const engineListeners = new Set();
+let engineSnap = null;
+function emit() { engineSnap = null; engineListeners.forEach(f => f()); }
+const engine = {
+  subscribe: (fn) => { engineListeners.add(fn); return () => engineListeners.delete(fn); },
+  getSnap: () => engineSnap || (engineSnap = buildSnap()),
+};
+
+const currentEx = () => E.routine.exercises[E.exIndex];
+const isActive = () => E.phase === 'armed' || E.phase === 'working' || E.phase === 'resting';
+const isPaused = () => E.pausedAt !== null;
+
+function elapsedSec() {
+  const now = isPaused() ? E.pausedAt : performance.now();
+  return Math.max(0, (now - E.phaseStart - E.pausedTotal) / 1000);
+}
+function displaySecs() {
+  if (!E.routine) return 0;
+  const ex = currentEx();
+  if (E.phase === 'working') return Math.max(0, Math.ceil(ex.hold - elapsedSec()));
+  if (E.phase === 'resting') return Math.max(0, Math.ceil(ex.rest - elapsedSec()));
+  if (E.phase === 'armed') return ex.hold;
+  return 0;
+}
+function progress() {
+  if (!E.routine) return 0;
+  const ex = currentEx();
+  if (E.phase === 'working') return Math.min(1, elapsedSec() / ex.hold);
+  if (E.phase === 'resting') return Math.min(1, elapsedSec() / ex.rest);
+  if (E.phase === 'done') return 1;
+  return 0;
+}
+const canVoiceStart = () => !!SR && !Listener.blocked && !!store.settings.voiceStart;
+const voiceCommandsOn = () => !!SR && !Listener.blocked && !!store.settings.voiceCommands;
+
+function buildSnap() {
+  const ex = E.routine ? currentEx() : null;
+  return {
+    phase: E.phase,
+    paused: isPaused(),
+    routineName: E.routine ? E.routine.name : '',
+    exName: ex ? ex.name : '',
+    hold: ex ? ex.hold : 0,
+    rest: ex ? ex.rest : 0,
+    rep: E.rep,
+    reps: ex ? ex.reps : 0,
+    exIndex: E.exIndex,
+    exCount: E.routine ? E.routine.exercises.length : 0,
+    nextName: E.routine && E.exIndex < E.routine.exercises.length - 1 ? E.routine.exercises[E.exIndex + 1].name : '',
+    transcript: E.transcript,
+    heardCommand: E.heardCommand,
+    note: E.note,
+    micBlocked: Listener.blocked,
+    listening: Listener.wanted && Listener.live,   // iOS has actually started capturing
+    micWanted: Listener.wanted,
+    micStatus: Listener.status,
+    micRestarts: Listener.restarts,
+    micStream: MicKeeper.isLive(),
+    micResults: Listener.results,
+    micIgnored: Listener.ignored,
+    micRaw: Listener.raw,
+    canListen: canVoiceStart(),
+    commandsOn: voiceCommandsOn(),
+    stopConfirm: E.stopConfirmUntil > performance.now(),
+    wakeOn: !!Wake.lock,
+    secs: displaySecs(),
+  };
+}
+
+function setPhase(phase) {
+  Object.assign(E, { phase, phaseStart: performance.now(), pausedAt: null, pausedTotal: 0,
+                     lastMark: 0, lastCount: Infinity, getReadySaid: false });
+  emit();
+}
+
+function beginSession(routineId) {
+  const routine = store.routine(routineId);
+  if (!routine) return false;
+  Speech.unlock();                // synchronously inside the tap – unlocks iOS speech output
+  MicKeeper.primeMeter();         // AudioContext for the mic level meter also needs the tap
+  Wake.acquire();
+  E.routine = clone(routine);
+  E.exIndex = 0;
+  E.rep = 1;
+  E.transcript = '';
+  E.heardCommand = '';
+  E.stopConfirmUntil = 0;
+  E.note = !SR ? 'Voice control isn’t available in this browser – use the buttons.' : '';
+  startLoop();
+  const ex = currentEx();
+  const intro = [];   // exercise names can't be pre-recorded
+  if (!MicKeeper.wanted()) { arm(intro); return true; }
+
+  // Ask for the mic now (from the tap), and start talking once it's sorted.
+  const session = ++E.sessionId;
+  setPhase('armed');
+  E.note = 'Allow the microphone to use voice control.';
+  emit();
+  MicKeeper.open().then(ok => {
+    if (session !== E.sessionId || E.phase !== 'armed') return;
+    E.note = ok ? '' : 'Microphone not available – voice control may not work. The buttons still do.';
+    // give iOS a moment to finish switching audio to record-and-play before talking
+    setTimeout(() => {
+      if (session === E.sessionId && E.phase === 'armed') arm(intro);
+    }, ok ? 400 : 0);
+  });
+  return true;
+}
+
+/** Wait for the user: listen for "go" (if enabled) and offer the manual START button.
+    The mic switches on by itself once the prompt has been spoken (see Speech.scheduleIdle). */
+function arm(lead = [], { silent = false } = {}) {
+  const ex = currentEx();
+  setPhase('armed');
+  E.transcript = '';
+  const cue = canVoiceStart() ? 'readyWhenYouAre' : 'tapStartWhenReady'; // avoids the word "go"
+  if (silent) syncListening();
+  else Speech.speak([...lead, ...repClips(E.rep, ex.reps), cue]);
+}
+
+function onGoHeard() {
+  if (E.phase === 'armed' && !isPaused()) startRep();
+}
+
+function startRep() {
+  const ex = currentEx();
+  E.transcript = '';
+  setPhase('working');
+  Speech.speak(['go', ...repClips(E.rep, ex.reps)], { interrupt: true });
+}
+
+function holdComplete() {
+  const ex = currentEx();
+  if (E.rep >= ex.reps) { exerciseComplete(); return; }
+  if (ex.rest > 0) { setPhase('resting'); Speech.speak(SECONDS_CLIPS[ex.rest] ? ['rest', SECONDS_CLIPS[ex.rest]] : []); }
+  else nextRep();
+}
+function restComplete() { nextRep(); }
+
+function nextRep() {
+  E.rep++;
+  if (currentEx().mode === 'auto') startRep();
+  else arm(['getReady']);
+}
+
+function exerciseComplete() {
+  if (E.exIndex < E.routine.exercises.length - 1) {
+    const done = currentEx().name;
+    E.exIndex++;
+    E.rep = 1;
+    const ex = currentEx();
+    arm([]);   // no clips for exercise names
+  } else {
+    finishRoutine();
+  }
+}
+
+function finishRoutine() {
+  Listener.stop();
+  MicKeeper.close();
+  setPhase('done');
+  stopLoop();
+  Wake.release();
+  Speech.speak(['routineComplete', 'greatWork']);
+}
+
+function pause(reason = '') {
+  if (!isActive() || isPaused()) return;
+  E.pausedAt = performance.now();
+  if (!Listener.keepRunning()) Listener.stop();
+  Speech.cancel();
+  Speech.scheduleIdle();   // mic back on (if voice commands are on) so "resume" works
+  E.note = reason;
+  emit();
+}
+
+function resume() {
+  if (!isPaused()) return;
+  Speech.unlock();  // when tapped, refreshes the iOS speech unlock (helps after backgrounding)
+  E.pausedTotal += performance.now() - E.pausedAt;
+  E.pausedAt = null;
+  E.note = '';
+  E.stopConfirmUntil = 0;
+  if (!Wake.lock) Wake.acquire();
+  if (!MicKeeper.isLive()) MicKeeper.open();  // iOS may have ended it while paused/backgrounded
+  if (E.phase === 'armed') { arm([], { silent: true }); return; }
+  Speech.speak(['resuming']);
+  emit();
+}
+
+function skip() {
+  if (!isActive()) return;
+  E.pausedAt = null;
+  E.note = '';
+  E.stopConfirmUntil = 0;
+  Speech.cancel();
+  if (E.phase === 'working') holdComplete();
+  else if (E.phase === 'resting') restComplete();
+  else if (E.phase === 'armed') {
+    if (E.rep < currentEx().reps) { E.rep++; arm(['skipped']); }
+    else exerciseComplete();
+  }
+}
+
+/** Spoken commands. "stop" needs saying twice (within 10 s) so a stray word can't end the session. */
+function onVoiceCommand(cmd) {
+  if (cmd === 'go') { onGoHeard(); return; }
+  if (cmd === 'pause') {
+    pause('Paused. Say “resume” or tap RESUME to carry on.');
+    Speech.speak(['paused']);
+    return;
+  }
+  if (cmd === 'resume') { resume(); return; }
+  if (cmd === 'skip') { skip(); return; }
+  if (cmd === 'stop') {
+    if (E.stopConfirmUntil > performance.now()) {
+      endSession();
+      Speech.speak(['sessionStopped']);
+      return;
+    }
+    E.stopConfirmUntil = performance.now() + 10000;
+    if (!isPaused()) pause();
+    E.note = 'Say “stop” again to end the session, or “resume” to carry on.';
+    Speech.speak(['stopped']);
+    emit();
+  }
+}
+
+function manualStart() {
+  if (!Speech.unlocked) Speech.unlock();   // already unlocked by "Begin session"; re-unlocking would need a cancel
+  if (E.phase === 'armed' && !isPaused()) startRep();
+}
+
+function retryMic() {
+  Listener.blocked = false;
+  E.note = '';
+  MicKeeper.open();
+  syncListening(); // from a tap
+  emit();
+}
+
+function endSession() {
+  E.sessionId++;
+  Listener.stop();
+  MicKeeper.close();
+  Speech.cancel();
+  stopLoop();
+  Wake.release();
+  E.phase = 'idle';
+  E.pausedAt = null;
+  E.stopConfirmUntil = 0;
+  emit();
+}
+
+/* ---- timing loop: everything derives from performance.now(), so late/missed ticks never cause drift ---- */
+let rafId = 0, intervalId = 0;
+function startLoop() {
+  stopLoop();
+  const frame = () => { tick(); rafId = requestAnimationFrame(frame); };
+  rafId = requestAnimationFrame(frame);
+  intervalId = setInterval(tick, 250); // backup when rAF is throttled
+}
+function stopLoop() { cancelAnimationFrame(rafId); clearInterval(intervalId); rafId = intervalId = 0; }
+
+function tick() {
+  if (!isPaused()) {
+    if (E.phase === 'working') tickWorking();
+    else if (E.phase === 'resting') tickResting();
+  }
+  const secs = displaySecs();
+  if (secs !== E.lastSecs) { E.lastSecs = secs; emit(); }
+}
+
+function tickWorking() {
+  const ex = currentEx();
+  const t = elapsedSec();
+  if (t >= ex.hold) { holdComplete(); return; }
+  const remaining = ex.hold - t;
+  const useCountdown = store.settings.countdown && ex.hold >= 5;
+
+  if (useCountdown) {
+    const n = Math.ceil(remaining);
+    if (n <= 3 && n < E.lastCount) {
+      E.lastCount = n;
+      if (remaining > n - 0.5) Speech.speak(['count' + n], { interrupt: true }); // only if still fresh
+    }
+  }
+
+  const mark = Math.floor(t / ex.interval);
+  if (mark > E.lastMark) {
+    E.lastMark = mark;
+    const markT = mark * ex.interval;
+    const left = ex.hold - markT;
+    const fresh = t - markT < 1.5;                // skip stale marks after a stall
+    const clashes = useCountdown && left <= 4.5;  // leave room for 3-2-1
+    if (fresh && !clashes && left >= 1) {
+      // must be finished before "3" (or before the hold ends if there's no countdown)
+      const budget = left - (useCountdown ? 3.4 : 0.6);
+      // audio test: time elapsed only, no encouragement phrases (only 10/15/20/30/40/50 s are recorded)
+      const clip = SECONDS_CLIPS[markT];
+      if (clip && Speech.duration([clip]) <= budget) Speech.speak([clip]);
+    }
+  }
+}
+
+function tickResting() {
+  const ex = currentEx();
+  const t = elapsedSec();
+  if (t >= ex.rest) { restComplete(); return; }
+  if (ex.mode === 'auto' && !E.getReadySaid && ex.rest - t <= 3 && ex.rest >= 5) {
+    E.getReadySaid = true;
+    Speech.speak(['getReady']);
+  }
+}
+
+/* Shuffle-bag: every phrase is used once, in random order, before any repeats. */
+/* Shuffle-bag: every phrase is used once, in random order, before any repeats.
+   The remaining bag is saved with the routines, so a round carries on across app launches
+   (iOS often closes Home Screen apps, which used to start a fresh shuffle every session). */
+function shuffled(list) {
+  const items = list.slice();
+  for (let i = items.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [items[i], items[j]] = [items[j], items[i]];
+  }
+  return items;
+}
+/** Phrases not yet used in the current round (only ones that are still in the list). */
+function phrasesLeft() {
+  const valid = new Set(store.settings.phrases || []);
+  return (store.data.phraseBag || []).filter(p => valid.has(p));
+}
+function nextPhrase() {
+  const list = store.settings.phrases || [];
+  if (!list.length) return '';
+  let bag = phrasesLeft();
+  if (!bag.length) {
+    bag = shuffled(list);
+    // don't start a new round with the phrase we just said
+    if (bag.length > 1 && bag[bag.length - 1] === store.data.lastPhrase) bag.unshift(bag.pop());
+  }
+  const p = bag.pop();
+  store.data.phraseBag = bag;
+  store.data.lastPhrase = p;
+  store.save();
+  return p;
+}
+/** A phrase that didn't fit goes back at the end of the current round. */
+function returnPhrase(p) {
+  store.data.phraseBag = [p, ...phrasesLeft()];
+  store.save();
+}
+
+/** Rough spoken length in seconds (≈2.6 words/s at rate 1, plus a little start-up). */
+function speechSeconds(text) {
+  const words = text.split(/\s+/).filter(Boolean).length;
+  return (0.4 + words / 2.6) / (Number(store.settings.rate) || 1);
+}
+
+/** Time plus an encouragement phrase – or just the time if the phrase wouldn't fit in `budget` seconds. */
+function calloutText(elapsed, left, budget = Infinity) {
+  const time = store.settings.announce === 'remaining' ? `${spokenTime(left)} left.` : `${spokenTime(elapsed)}.`;
+  if (speechSeconds(time) > budget) return '';
+  const p = nextPhrase();
+  if (!p) return time;
+  const full = `${time} ${p}${/[.!?]$/.test(p) ? '' : '!'}`;
+  if (speechSeconds(full) <= budget) return full;
+  returnPhrase(p);
+  return time;
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') {
+    // iOS suspends timers, speech and the mic in the background – pause cleanly rather than drift
+    if (isActive() && !isPaused()) pause('Paused while the app was in the background.');
+  } else {
+    if (Wake.wanted && !Wake.lock) Wake.acquire(); // the lock is dropped automatically whenever the page is hidden
+    if (!isActive()) Updater.check();
+    else syncListening(); // e.g. paused: listen again for 'resume'
+  }
+});
+
+/* =========================================================================
+   Icons (inline SVG, stroke = currentColor)
+   ========================================================================= */
+const ICONS = {
+  play: 'M7 4.5v15l12-7.5z',
+  pause: 'M8 5v14M16 5v14',
+  skip: 'M5 5l10 7-10 7zM19 5v14',
+  stop: 'M6 6h12v12H6z',
+  mic: 'M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM5 11a7 7 0 0 0 14 0M12 18v3',
+  edit: 'M4 20h4L19 9l-4-4L4 16zM14 6l4 4',
+  plus: 'M12 5v14M5 12h14',
+  minus: 'M5 12h14',
+  trash: 'M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3',
+  up: 'M6 15l6-6 6 6',
+  down: 'M6 9l6 6 6-6',
+  chevron: 'M9 6l6 6-6 6',
+  check: 'M5 12.5l4.5 4.5L19 7',
+  x: 'M6 6l12 12M18 6L6 18',
+  sliders: 'M4 7h10M18 7h2M4 17h4M12 17h8M16 5v4M10 15v4',
+  pulse: 'M3 12h4l2-6 4 12 2-6h6',
+  sun: 'M12 4V2M12 22v-2M4 12H2M22 12h-2M5.6 5.6 4.2 4.2M19.8 19.8l-1.4-1.4M5.6 18.4l-1.4 1.4M19.8 4.2l-1.4 1.4M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z',
+  moon: 'M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z',
+  speaker: 'M4 9v6h4l5 4V5L8 9zM16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12',
+  phone: 'M8 2h8a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zM11 18h2',
+  siri: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM7 12c1.5-3 3-3 5 0s3.5 3 5 0',
+};
+function Icon({ name, className = 'w-6 h-6', filled = false }) {
+  return html`<svg viewBox="0 0 24 24" className=${className} aria-hidden="true"
+    fill=${filled ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="2.2"
+    strokeLinecap="round" strokeLinejoin="round"><path d=${ICONS[name]} /></svg>`;
+}
+
+/* =========================================================================
+   Shared UI pieces
+   ========================================================================= */
+const glass = 'bg-white/[0.045] border border-white/10 backdrop-blur-xl';
+const focusRing = 'outline-none focus-visible:ring-4 focus-visible:ring-fuchsia-400/60';
+const btnBase = cx('inline-flex items-center justify-center gap-2 font-semibold rounded-2xl transition active:scale-[0.97] disabled:opacity-35 disabled:active:scale-100', focusRing);
+const fieldCls = cx('w-full h-14 px-4 rounded-2xl bg-white/5 border border-white/10 text-lg text-white placeholder:text-zinc-500',
+  'outline-none focus:border-fuchsia-400/70 focus:ring-4 focus:ring-fuchsia-400/15 transition');
+
+function Toggle({ label, hint, checked, onChange, disabled }) {
+  return html`
+    <button type="button" role="switch" aria-checked=${checked} disabled=${disabled}
+      onClick=${() => onChange(!checked)}
+      className=${cx('w-full flex items-center justify-between gap-4 py-3 text-left disabled:opacity-40', focusRing, 'rounded-xl')}>
+      <span>
+        <span className="block text-base font-medium text-white">${label}</span>
+        ${hint && html`<span className="block text-sm text-zinc-400">${hint}</span>`}
+      </span>
+      <span className=${cx('relative shrink-0 w-14 h-8 rounded-full transition-colors', checked ? 'brand-bg' : 'bg-white/15')}>
+        <span className=${cx('absolute top-1 left-1 w-6 h-6 rounded-full bg-white shadow-lg transition-transform', checked && 'translate-x-6')}></span>
+      </span>
+    </button>`;
+}
+
+function Segmented({ label, value, options, onChange }) {
+  return html`
+    <div role="radiogroup" aria-label=${label} className="grid gap-1 p-1 rounded-2xl bg-white/5 border border-white/10"
+      style=${{ gridTemplateColumns: `repeat(${options.length}, minmax(0, 1fr))` }}>
+      ${options.map(o => html`
+        <button key=${o.value} type="button" role="radio" aria-checked=${value === o.value}
+          onClick=${() => onChange(o.value)}
+          className=${cx('min-h-12 px-2 py-2 rounded-xl text-sm font-semibold leading-tight transition', focusRing,
+            value === o.value ? 'bg-white text-zinc-950 shadow' : 'text-zinc-300 active:bg-white/10')}>
+          ${o.label}
+        </button>`)}
+    </div>`;
+}
+
+function Stepper({ label, value, onChange, step = 1, min = 0, unit = '' }) {
+  const n = parseInt(value, 10);
+  const cur = Number.isNaN(n) ? min : n;
+  return html`
+    <div>
+      <div className="text-xs font-semibold uppercase tracking-wider text-zinc-400 mb-1.5">${label}</div>
+      <div className="flex items-stretch h-14 rounded-2xl bg-white/5 border border-white/10 overflow-hidden focus-within:border-fuchsia-400/70">
+        <button type="button" aria-label=${'Decrease ' + label} onClick=${() => onChange(String(Math.max(min, cur - step)))}
+          className=${cx('w-12 shrink-0 grid place-items-center text-zinc-300 active:bg-white/10', focusRing)}>
+          <${Icon} name="minus" className="w-5 h-5" />
+        </button>
+        <div className="flex-1 flex items-center justify-center min-w-0">
+          <input type="number" inputMode="numeric" aria-label=${label} min=${min} value=${value}
+            onChange=${e => onChange(e.target.value)}
+            className="w-full min-w-0 bg-transparent text-center text-xl font-bold tabular-nums font-rounded text-white outline-none" />
+          ${unit && html`<span className="pr-1 text-sm text-zinc-500">${unit}</span>`}
+        </div>
+        <button type="button" aria-label=${'Increase ' + label} onClick=${() => onChange(String(cur + step))}
+          className=${cx('w-12 shrink-0 grid place-items-center text-zinc-300 active:bg-white/10', focusRing)}>
+          <${Icon} name="plus" className="w-5 h-5" />
+        </button>
+      </div>
+    </div>`;
+}
+
+function Toast() {
+  const [msg, setMsg] = useState('');
+  useEffect(() => { toastBus.listeners.add(setMsg); return () => toastBus.listeners.delete(setMsg); }, []);
+  if (!msg) return null;
+  return html`
+    <div role="status" aria-live="polite"
+      className="rise fixed left-1/2 -translate-x-1/2 z-50 w-max max-w-[calc(100vw-32px)] px-5 py-3 rounded-2xl bg-white text-zinc-950 font-semibold text-center shadow-2xl"
+      style=${{ bottom: 'calc(24px + env(safe-area-inset-bottom))' }}>${msg}</div>`;
+}
+
+function TipSheet({ onClose }) {
+  const ref = useRef(null);
+  useEffect(() => {
+    ref.current && ref.current.focus();
+    const onKey = e => { if (e.key === 'Escape') onClose(); };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, []);
+  const tips = [
+    ['siri', 'Keep Siri enabled', 'Settings → Siri. Safari’s speech recognition needs Siri & Dictation, or “go” won’t be heard.'],
+    ['speaker', 'Silent switch off, volume up', 'Spoken call-outs are muted when the phone is on silent.'],
+    IS_STANDALONE
+      ? ['phone', 'Keep the app in front', 'Switching apps or locking the phone pauses the session. Tap resume to carry on.']
+      : ['phone', 'Add it to your Home Screen', 'Tap Share → Add to Home Screen for a full-screen app that works offline.'],
+    ['mic', 'Allow the microphone', 'iPhone will ask the first time you start a session.'],
+  ];
+  return html`
+    <div className="fixed inset-0 z-40 flex items-end justify-center bg-black/70 backdrop-blur-sm p-3"
+      role="dialog" aria-modal="true" aria-labelledby="tip-title">
+      <div className=${cx('rise w-full max-w-lg rounded-[2rem] p-6 bg-zinc-900/90', 'border border-white/10 shadow-2xl')}
+        style=${{ marginBottom: 'env(safe-area-inset-bottom)' }}>
+        <h2 id="tip-title" className="text-2xl font-bold mb-5">Before you start</h2>
+        <ul className="space-y-4 mb-6">
+          ${tips.map(([icon, title, body]) => html`
+            <li key=${title} className="flex gap-4">
+              <span className="shrink-0 w-11 h-11 rounded-2xl grid place-items-center bg-white/5 border border-white/10 text-fuchsia-300">
+                <${Icon} name=${icon} className="w-6 h-6" />
+              </span>
+              <span><span className="block font-semibold">${title}</span><span className="block text-zinc-400 text-[15px]">${body}</span></span>
+            </li>`)}
+        </ul>
+        <button ref=${ref} onClick=${onClose} className=${cx(btnBase, 'brand-bg brand-glow w-full h-14 text-lg')}>Got it</button>
+      </div>
+    </div>`;
+}
+
+/* =========================================================================
+   Home screen
+   ========================================================================= */
+function envWarnings() {
+  const w = [];
+  if (location.protocol === 'file:' || !window.isSecureContext) w.push('This page isn’t on HTTPS. Microphone access needs HTTPS – see the README for free hosting.');
+  if (!SR) w.push('Speech recognition isn’t available here, so saying “go” won’t work. The START button still works.');
+  if (!HAS_TTS) w.push('Web Audio isn’t supported in this browser, so there are no call-outs.');
+  if (!HAS_WAKE_LOCK) w.push(IS_STANDALONE
+    ? 'Keeping the screen on isn’t supported here (Home Screen apps need iOS 18.4+). Set Auto-Lock to “Never” while exercising.'
+    : 'Keeping the screen on isn’t supported (needs iOS 16.4+). Set Auto-Lock to “Never” while exercising.');
+  return w;
+}
+
+function Settings({ onPhrases }) {
+  const s = store.settings;
+  const [open, setOpen] = useState(false);
+  const set = (k, v) => { s[k] = v; store.save(); };
+  return html`
+    <section className=${cx(glass, 'rounded-3xl mt-8 overflow-hidden')}>
+      <button type="button" aria-expanded=${open} onClick=${() => setOpen(!open)}
+        className=${cx('w-full flex items-center gap-3 px-5 h-16 text-left', focusRing)}>
+        <span className="w-9 h-9 rounded-xl grid place-items-center bg-white/5 text-fuchsia-300"><${Icon} name="sliders" className="w-5 h-5" /></span>
+        <span className="flex-1 text-lg font-semibold">Voice & session settings</span>
+        <${Icon} name="chevron" className=${cx('w-5 h-5 text-zinc-400 transition-transform', open && 'rotate-90')} />
+      </button>
+      ${open && html`
+        <div className="px-5 pb-6 space-y-5 rise">
+          <div className="rounded-2xl bg-amber-400/10 border border-amber-300/20 p-4 text-sm text-amber-100">
+            Audio test: call-outs are pre-recorded clips from <code>audio/clips</code>, no speech synthesis.
+            ${Speech.loaded ? `${Object.keys(Speech.buffers).length} clips loaded.` : 'Loading clips…'}
+            ${Speech.missing.length ? ` Missing: ${Speech.missing.join(', ')}.` : ''}
+          </div>
+          <div>
+            <label htmlFor="set-volume" className="flex justify-between text-xs font-semibold uppercase tracking-wider text-zinc-400 mb-2">
+              <span>Volume</span><span className="text-white tabular-nums">${Math.round(s.volume * 100)}%</span>
+            </label>
+            <input id="set-volume" type="range" min="0" max="1" step="0.1" value=${s.volume} onChange=${e => set('volume', Number(e.target.value))} className="w-full h-8" />
+          </div>
+          <div className="divide-y divide-white/10">
+            <${Toggle} label="3-2-1 countdown" hint="At the end of each hold" checked=${!!s.countdown} onChange=${v => set('countdown', v)} />
+            <${Toggle} label="Start reps by saying “go”" hint=${SR ? 'Uses the microphone while waiting' : 'Not available in this browser'}
+              checked=${!!s.voiceStart && !!SR} disabled=${!SR} onChange=${v => set('voiceStart', v)} />
+            <${Toggle} label="Voice commands" hint=${SR ? 'Say pause, skip, stop or resume. Keeps the mic on during a session' : 'Not available in this browser'}
+              checked=${!!s.voiceCommands && !!SR} disabled=${!SR} onChange=${v => set('voiceCommands', v)} />
+            <${Toggle} label="Keep mic open during sessions" hint="Fixes iOS ignoring voice after the app speaks. Turn off if call-outs sound quieter"
+              checked=${!!s.keepMicOpen && !!SR} disabled=${!SR} onChange=${v => set('keepMicOpen', v)} />
+            <${Toggle} label="Show mic diagnostics" hint="Small status line on the session screen, for troubleshooting"
+              checked=${!!s.micDebug} onChange=${v => set('micDebug', v)} />
+          </div>
+          <button type="button" onClick=${() => { Speech.unlock(); Speech.load().then(() => Speech.speak(Speech.has('testVoice') ? ['testVoice'] : ['tenSeconds'], { interrupt: true })); }}
+            className=${cx(btnBase, glass, 'w-full h-14 text-base')}>
+            <${Icon} name="speaker" className="w-5 h-5" /> Test voice
+          </button>
+        </div>`}
+    </section>`;
+}
+
+function RoutineCard({ r, onBegin, onEdit, i }) {
+  const first = r.exercises[0];
+  const totalReps = r.exercises.reduce((t, e) => t + e.reps, 0);
+  return html`
+    <li className=${cx(glass, 'rise rounded-3xl p-5')} style=${{ animationDelay: i * 60 + 'ms' }}>
+      <div className="flex items-start justify-between gap-3">
+        <h3 className="text-xl font-bold leading-tight">${r.name}</h3>
+        <span className="shrink-0 text-xs font-semibold px-2.5 py-1 rounded-full bg-white/5 border border-white/10 text-zinc-300">~${routineMinutes(r)} min</span>
+      </div>
+      <div className="mt-2 flex flex-wrap gap-2 text-sm text-zinc-400">
+        <span>${r.exercises.length} exercise${r.exercises.length === 1 ? '' : 's'}</span>
+        <span className="text-zinc-600">•</span>
+        <span>${totalReps} reps</span>
+        ${r.exercises.length === 1 && html`<span className="text-zinc-600">•</span><span>${first.hold}s holds</span>`}
+      </div>
+      <div className="mt-4 flex gap-3">
+        <button onClick=${() => onBegin(r.id)} aria-label=${'Begin session: ' + r.name}
+          className=${cx(btnBase, 'brand-bg brand-glow flex-1 h-14 text-lg')}>
+          <${Icon} name="play" filled className="w-5 h-5" /> Begin session
+        </button>
+        <button onClick=${() => onEdit(r.id)} aria-label=${'Edit ' + r.name}
+          className=${cx(btnBase, 'w-14 h-14 bg-white/5 border border-white/10 text-zinc-200')}>
+          <${Icon} name="edit" className="w-5 h-5" />
+        </button>
+      </div>
+    </li>`;
+}
+
+function UpdateBanner() {
+  const available = useSyncExternalStore(Updater.subscribe, Updater.getAvailable);
+  if (!available) return null;
+  return html`
+    <div role="status" className=${cx(glass, 'rise mb-6 rounded-2xl pl-4 pr-2 py-2 flex items-center gap-3 border-fuchsia-300/30')}>
+      <span className="flex-1 text-sm text-zinc-200">A new version is available.</span>
+      <button onClick=${reloadApp} className=${cx(btnBase, 'brand-bg h-11 px-4 text-sm')}>Update</button>
+    </div>`;
+}
+
+function AddToHomeHint() {
+  const [hidden, setHidden] = useState(() => !IS_IOS_SAFARI_TAB || !!store.data.homeHintDismissed);
+  if (hidden) return null;
+  const dismiss = () => { store.data.homeHintDismissed = true; store.save(); setHidden(true); };
+  return html`
+    <div className=${cx(glass, 'mb-6 rounded-2xl p-4 flex items-start gap-3')}>
+      <span className="shrink-0 w-10 h-10 rounded-xl grid place-items-center bg-white/5 text-fuchsia-300"><${Icon} name="phone" className="w-5 h-5" /></span>
+      <div className="flex-1 text-sm">
+        <div className="font-semibold text-white">Make it full screen</div>
+        <div className="text-zinc-400">Tap Share → <b className="text-zinc-200">Add to Home Screen</b> to use it like an app, offline too. Note: routines saved here in Safari don’t carry over to the Home Screen app.</div>
+      </div>
+      <button onClick=${dismiss} aria-label="Dismiss" className=${cx(btnBase, 'w-10 h-10 text-zinc-400')}><${Icon} name="x" className="w-5 h-5" /></button>
+    </div>`;
+}
+
+function Home({ onBegin, onEdit, onNew, onTips, onPhrases }) {
+  useSyncExternalStore(store.subscribe, store.getVersion);
+  const routines = store.data.routines;
+  const warnings = envWarnings();
+  return html`
+    <div className="min-h-dvh relative">
+      <div className="home-glow fixed inset-0 pointer-events-none" aria-hidden="true"></div>
+      <main className="relative max-w-xl mx-auto px-5 pb-16"
+        style=${{ paddingTop: 'calc(env(safe-area-inset-top) + 28px)' }}>
+        <header className="flex items-center gap-3 mb-8">
+          <span className="w-12 h-12 rounded-2xl brand-bg brand-glow grid place-items-center"><${Icon} name="pulse" className="w-7 h-7" /></span>
+          <div>
+            <h1 className="text-3xl font-extrabold tracking-tight brand-text leading-none">Physio Timer <span className="text-base align-middle text-amber-300">audio test</span></h1>
+            <p className="text-sm text-zinc-400 mt-1">Voice-guided holds. Say “go”.</p>
+          </div>
+        </header>
+
+        <${UpdateBanner} />
+        <${AddToHomeHint} />
+
+        ${warnings.length > 0 && html`
+          <div className="space-y-2 mb-6">
+            ${warnings.map(w => html`<div key=${w} role="alert" className="rounded-2xl px-4 py-3 text-sm bg-amber-400/10 border border-amber-300/25 text-amber-100">${w}</div>`)}
+          </div>`}
+
+        <div className="flex items-baseline justify-between mb-3">
+          <h2 className="text-sm font-semibold uppercase tracking-[0.18em] text-zinc-400">Routines</h2>
+        </div>
+        <ul className="space-y-4">
+          ${routines.map((r, i) => html`<${RoutineCard} key=${r.id} r=${r} i=${i} onBegin=${onBegin} onEdit=${onEdit} />`)}
+          ${routines.length === 0 && html`<li className="text-zinc-400">No routines yet – add one below.</li>`}
+        </ul>
+        <button onClick=${onNew} className=${cx(btnBase, 'mt-4 w-full h-16 rounded-3xl border-2 border-dashed border-white/15 text-zinc-300 text-lg active:bg-white/5')}>
+          <${Icon} name="plus" className="w-5 h-5" /> New routine
+        </button>
+
+        <${Settings} onPhrases=${onPhrases} />
+
+        <div className="mt-6 flex justify-center gap-2">
+          <button onClick=${onTips} className=${cx('text-sm text-zinc-400 underline underline-offset-4 min-h-12 px-3 rounded-lg', focusRing)}>
+            iPhone tips
+          </button>
+          ${IS_STANDALONE && html`
+            <button onClick=${reloadApp} className=${cx('text-sm text-zinc-400 underline underline-offset-4 min-h-12 px-3 rounded-lg', focusRing)}>
+              Reload app
+            </button>`}
+        </div>
+      </main>
+    </div>`;
+}
+
+/* =========================================================================
+   Editor screen
+   ========================================================================= */
+function Editor({ routineId, onDone }) {
+  const existing = routineId ? store.routine(routineId) : null;
+  const [draft, setDraft] = useState(() => existing ? clone(existing)
+    : makeRoutine({ name: 'New routine', exercises: [{ name: 'Exercise 1' }] }));
+  const lastCardRef = useRef(null);
+  const [focusNew, setFocusNew] = useState(false);
+
+  useEffect(() => {
+    if (focusNew && lastCardRef.current) {
+      lastCardRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      const input = lastCardRef.current.querySelector('input');
+      input && input.focus({ preventScroll: true });
+      setFocusNew(false);
+    }
+  }, [focusNew]);
+
+  const setEx = (i, patch) => setDraft(d => ({ ...d, exercises: d.exercises.map((e, j) => j === i ? { ...e, ...patch } : e) }));
+  const move = (i, dir) => setDraft(d => {
+    const exs = d.exercises.slice();
+    const j = i + dir;
+    if (j < 0 || j >= exs.length) return d;
+    [exs[i], exs[j]] = [exs[j], exs[i]];
+    return { ...d, exercises: exs };
+  });
+  const remove = i => {
+    if (draft.exercises.length === 1) { toast('A routine needs at least one exercise'); return; }
+    setDraft(d => ({ ...d, exercises: d.exercises.filter((_, j) => j !== i) }));
+  };
+  const add = () => {
+    setDraft(d => ({ ...d, exercises: [...d.exercises, makeExercise({ name: `Exercise ${d.exercises.length + 1}` })] }));
+    setFocusNew(true);
+  };
+  const save = () => {
+    const saved = makeRoutine(draft);
+    const list = store.data.routines;
+    const idx = list.findIndex(r => r.id === saved.id);
+    if (idx >= 0) list[idx] = saved; else list.push(saved);
+    store.save();
+    toast('Saved');
+    onDone();
+  };
+  const del = () => {
+    if (!confirm(`Delete “${draft.name}”? This can’t be undone.`)) return;
+    store.data.routines = store.data.routines.filter(r => r.id !== draft.id);
+    store.save();
+    toast('Deleted');
+    onDone();
+  };
+
+  return html`
+    <div className="min-h-dvh relative">
+      <div className="home-glow fixed inset-0 pointer-events-none" aria-hidden="true"></div>
+      <header className="sticky top-0 z-20 bg-[#07070a]/75 backdrop-blur-xl border-b border-white/5"
+        style=${{ paddingTop: 'env(safe-area-inset-top)' }}>
+        <div className="max-w-xl mx-auto px-3 h-16 flex items-center justify-between">
+          <button onClick=${onDone} className=${cx(btnBase, 'h-12 px-4 text-zinc-300')}>Cancel</button>
+          <h1 className="text-lg font-bold">${existing ? 'Edit routine' : 'New routine'}</h1>
+          <button onClick=${save} className=${cx(btnBase, 'brand-bg h-11 px-5')}>Save</button>
+        </div>
+      </header>
+
+      <main className="relative max-w-xl mx-auto px-5 pt-6 pb-28">
+        <label htmlFor="ed-name" className="block text-xs font-semibold uppercase tracking-wider text-zinc-400 mb-1.5">Routine name</label>
+        <input id="ed-name" type="text" autoComplete="off" value=${draft.name}
+          onChange=${e => setDraft(d => ({ ...d, name: e.target.value }))} className=${cx(fieldCls, 'text-xl font-semibold')} />
+
+        <h2 className="mt-8 mb-3 text-sm font-semibold uppercase tracking-[0.18em] text-zinc-400">Exercises</h2>
+        <div className="space-y-5">
+          ${draft.exercises.map((ex, i) => html`
+            <fieldset key=${ex.id} ref=${i === draft.exercises.length - 1 ? lastCardRef : null}
+              className=${cx(glass, 'rounded-3xl p-5 scroll-mt-24')}>
+              <legend className="sr-only">Exercise ${i + 1}</legend>
+              <div className="flex items-center gap-3 mb-4">
+                <span className="w-9 h-9 shrink-0 rounded-xl brand-bg grid place-items-center font-bold font-rounded">${i + 1}</span>
+                <input type="text" aria-label=${`Exercise ${i + 1} name`} value=${ex.name} autoComplete="off"
+                  onChange=${e => setEx(i, { name: e.target.value })} className=${cx(fieldCls, 'font-semibold')} />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <${Stepper} label="Hold" unit="s" value=${ex.hold} min=${1} step=${5} onChange=${v => setEx(i, { hold: v })} />
+                <${Stepper} label="Reps" value=${ex.reps} min=${1} step=${1} onChange=${v => setEx(i, { reps: v })} />
+                <${Stepper} label="Rest" unit="s" value=${ex.rest} min=${0} step=${5} onChange=${v => setEx(i, { rest: v })} />
+                <${Stepper} label="Call-out every" unit="s" value=${ex.interval} min=${3} step=${5} onChange=${v => setEx(i, { interval: v })} />
+              </div>
+              <div className="mt-4">
+                <div className="text-xs font-semibold uppercase tracking-wider text-zinc-400 mb-1.5">Starting each rep</div>
+                <${Segmented} label="Starting each rep" value=${ex.mode} onChange=${v => setEx(i, { mode: v })}
+                  options=${[{ value: 'go', label: 'Say “go” every rep' }, { value: 'auto', label: 'Auto-start after rest' }]} />
+              </div>
+              <div className="mt-4 flex gap-2">
+                <button type="button" disabled=${i === 0} onClick=${() => move(i, -1)} aria-label=${`Move exercise ${i + 1} up`}
+                  className=${cx(btnBase, 'h-12 w-12 bg-white/5 border border-white/10')}><${Icon} name="up" className="w-5 h-5" /></button>
+                <button type="button" disabled=${i === draft.exercises.length - 1} onClick=${() => move(i, 1)} aria-label=${`Move exercise ${i + 1} down`}
+                  className=${cx(btnBase, 'h-12 w-12 bg-white/5 border border-white/10')}><${Icon} name="down" className="w-5 h-5" /></button>
+                <span className="flex-1"></span>
+                <button type="button" onClick=${() => remove(i)} aria-label=${`Remove exercise ${i + 1}`}
+                  className=${cx(btnBase, 'h-12 px-4 text-rose-300 bg-rose-500/10 border border-rose-400/20')}><${Icon} name="trash" className="w-5 h-5" /> Remove</button>
+              </div>
+            </fieldset>`)}
+        </div>
+
+        <button onClick=${add} className=${cx(btnBase, 'mt-5 w-full h-16 rounded-3xl border-2 border-dashed border-white/15 text-zinc-300 text-lg active:bg-white/5')}>
+          <${Icon} name="plus" className="w-5 h-5" /> Add exercise
+        </button>
+
+        <button onClick=${save} className=${cx(btnBase, 'brand-bg brand-glow mt-8 w-full h-16 text-xl')}>Save routine</button>
+        ${existing && html`
+          <button onClick=${del} className=${cx(btnBase, 'mt-3 w-full h-14 text-rose-300')}>
+            <${Icon} name="trash" className="w-5 h-5" /> Delete routine
+          </button>`}
+      </main>
+    </div>`;
+}
+
+/* =========================================================================
+   Encouragement phrases screen (global list)
+   ========================================================================= */
+/** Single-phrase textarea that grows to fit its text; Return finishes editing instead of adding a line. */
+function AutoText({ value, onChange, label }) {
+  const ref = useRef(null);
+  React.useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = el.scrollHeight + 'px';
+  }, [value]);
+  return html`
+    <textarea ref=${ref} rows="1" value=${value} aria-label=${label} enterKeyHint="done" spellCheck="true"
+      onChange=${e => onChange(e.target.value.replace(/\n/g, ' '))}
+      onKeyDown=${e => { if (e.key === 'Enter') { e.preventDefault(); e.target.blur(); } }}
+      className="flex-1 min-w-0 min-h-12 py-3 px-1 bg-transparent text-base leading-snug text-white outline-none rounded-lg resize-none overflow-hidden focus:bg-white/5"></textarea>`;
+}
+
+function PhrasesEditor({ onDone }) {
+  const toItems = list => list.map(text => ({ id: uid(), text }));
+  const [items, setItems] = useState(() => toItems(store.settings.phrases));
+  const [draft, setDraft] = useState('');
+  const phrases = cleanPhrases(items.map(i => i.text));
+  const isDefault = phrases.length === DEFAULT_PHRASES.length && phrases.every((p, i) => p === DEFAULT_PHRASES[i]);
+  const roundLeft = phrasesLeft().length;
+
+  const say = (text) => { Speech.unlock(); Speech.speak(text, { interrupt: true }); };
+  const add = (e) => {
+    e.preventDefault();
+    const t = draft.trim();
+    if (!t) return;
+    setItems(list => [{ id: uid(), text: t }, ...list]);
+    setDraft('');
+  };
+  const update = (id, text) => setItems(list => list.map(i => i.id === id ? { ...i, text } : i));
+  const remove = (id) => setItems(list => list.filter(i => i.id !== id));
+  const save = () => {
+    store.settings.phrases = phrases;
+    store.data.phraseBag = null;   // start a fresh round with the edited list
+    store.save();
+    toast(phrases.length ? `Saved ${phrases.length} phrases` : 'Saved – call-outs will say the time only');
+    onDone();
+  };
+  const restore = () => {
+    if (!isDefault && !confirm('Replace your list with the 100 built-in phrases?')) return;
+    setItems(toItems(DEFAULT_PHRASES));
+  };
+  const clearAll = () => {
+    if (phrases.length && !confirm('Remove all phrases? Call-outs will just say the time.')) return;
+    setItems([]);
+  };
+  const sample = () => {
+    if (!phrases.length) { toast('No phrases to try'); return; }
+    say(phrases[Math.floor(Math.random() * phrases.length)]);
+  };
+
+  const iconBtn = cx(btnBase, 'w-11 h-11 shrink-0 rounded-xl text-zinc-400 active:bg-white/10');
+  return html`
+    <div className="min-h-dvh relative">
+      <div className="home-glow fixed inset-0 pointer-events-none" aria-hidden="true"></div>
+      <header className="sticky top-0 z-20 bg-[#07070a]/75 backdrop-blur-xl border-b border-white/5"
+        style=${{ paddingTop: 'env(safe-area-inset-top)' }}>
+        <div className="max-w-xl mx-auto px-3 h-16 flex items-center justify-between">
+          <button onClick=${onDone} className=${cx(btnBase, 'h-12 px-4 text-zinc-300')}>Cancel</button>
+          <h1 className="text-lg font-bold">Encouragement</h1>
+          <button onClick=${save} className=${cx(btnBase, 'brand-bg h-11 px-5')}>Save</button>
+        </div>
+      </header>
+
+      <main className="relative max-w-xl mx-auto px-5 pt-6 pb-16">
+        <p className="text-zinc-400 text-[15px] mb-5">
+          Shuffled into every timed call-out, e.g. “10 seconds. <span className="text-zinc-200">Hold it like it owes you money.</span>”
+          Each one is used once before any repeat. Keep them short so they finish before the next call-out.
+        </p>
+
+        <form onSubmit=${add} className="flex gap-2 mb-6">
+          <input type="text" value=${draft} onChange=${e => setDraft(e.target.value)} enterKeyHint="done"
+            aria-label="New phrase" placeholder="Add a phrase…" autoComplete="off" className=${fieldCls} />
+          <button type="submit" disabled=${!draft.trim()} aria-label="Add phrase"
+            className=${cx(btnBase, 'brand-bg w-14 h-14 shrink-0')}><${Icon} name="plus" className="w-6 h-6" /></button>
+        </form>
+
+        <div className="flex items-center justify-between mb-2">
+          <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">Your phrases</h2>
+          <span className="text-sm font-semibold tabular-nums brand-text">${phrases.length}</span>
+        </div>
+        ${roundLeft > 0 && html`<p className="-mt-1 mb-3 text-xs text-zinc-500">${roundLeft} not used yet in this round. All of them are used before any repeat.</p>`}
+
+        ${items.length === 0
+          ? html`<p className=${cx(glass, 'rounded-2xl p-5 text-center text-zinc-400')}>No phrases – call-outs will just say the time.</p>`
+          : html`
+            <ul className=${cx(glass, 'rounded-3xl divide-y divide-white/[0.06] overflow-hidden')}>
+              ${items.map((item, i) => html`
+                <li key=${item.id} className="flex items-start gap-1 pl-3 pr-1.5 py-1">
+                  <span className="w-7 shrink-0 pt-[15px] text-xs font-semibold tabular-nums text-zinc-500 font-rounded">${i + 1}</span>
+                  <${AutoText} value=${item.text} onChange=${v => update(item.id, v)} label=${'Phrase ' + (i + 1)} />
+                  <button type="button" onClick=${() => say(item.text)} disabled=${!item.text.trim()}
+                    aria-label=${'Hear phrase ' + (i + 1)} className=${iconBtn}><${Icon} name="speaker" className="w-5 h-5" /></button>
+                  <button type="button" onClick=${() => remove(item.id)}
+                    aria-label=${'Delete phrase ' + (i + 1)} className=${cx(iconBtn, 'active:text-rose-300')}><${Icon} name="x" className="w-5 h-5" /></button>
+                </li>`)}
+            </ul>`}
+
+        <div className="mt-5 grid grid-cols-2 gap-3">
+          <button type="button" onClick=${sample} className=${cx(btnBase, glass, 'h-14 text-base')}>
+            <${Icon} name="speaker" className="w-5 h-5" /> Try a random one
+          </button>
+          <button type="button" onClick=${restore} disabled=${isDefault} className=${cx(btnBase, glass, 'h-14 text-base')}>
+            Restore 100 defaults
+          </button>
+        </div>
+        <button type="button" onClick=${clearAll} disabled=${items.length === 0} className=${cx(btnBase, 'mt-3 w-full h-12 text-rose-300')}>
+          <${Icon} name="trash" className="w-5 h-5" /> Remove all
+        </button>
+      </main>
+    </div>`;
+}
+
+/* =========================================================================
+   Session screen
+   ========================================================================= */
+const PHASE_COLORS = {
+  armed:   ['#fbbf24', '#fb7185'],  // amber → rose
+  working: ['#34d399', '#a3e635'],  // emerald → lime
+  resting: ['#38bdf8', '#818cf8'],  // sky → indigo
+  paused:  ['#a1a1aa', '#52525b'],
+  done:    ['#f0abfc', '#a78bfa'],  // fuchsia → violet
+  idle:    ['#a1a1aa', '#52525b'],
+};
+const RING_R = 96;
+const RING_C = 2 * Math.PI * RING_R;
+
+function Ring({ children }) {
+  const arc = useRef(null);
+  useEffect(() => {
+    let id;
+    const loop = () => {
+      const p = progress();
+      if (arc.current) {
+        arc.current.style.strokeDashoffset = String(RING_C * (1 - p));
+        arc.current.style.opacity = p > 0.003 ? '1' : '0';
+      }
+      id = requestAnimationFrame(loop);
+    };
+    id = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(id);
+  }, []);
+  return html`
+    <div className="relative aspect-square mx-auto" style=${{ width: 'min(86vw, 46dvh, 440px)' }}>
+      <svg viewBox="0 0 220 220" className="ring-svg absolute inset-0 w-full h-full -rotate-90" aria-hidden="true">
+        <defs>
+          <linearGradient id="ringGrad" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" className="stop1" />
+            <stop offset="100%" className="stop2" />
+          </linearGradient>
+        </defs>
+        <circle cx="110" cy="110" r=${RING_R} fill="none" stroke="rgba(255,255,255,0.07)" strokeWidth="12" />
+        <circle ref=${arc} cx="110" cy="110" r=${RING_R} fill="none" stroke="url(#ringGrad)" strokeWidth="12"
+          strokeLinecap="round" strokeDasharray=${RING_C} strokeDashoffset=${RING_C} style=${{ opacity: 0 }} />
+      </svg>
+      <div className="absolute inset-0 flex flex-col items-center justify-center text-center">${children}</div>
+    </div>`;
+}
+
+function RepDots({ s }) {
+  if (s.reps > 15) return null;
+  const doneCount = s.phase === 'done' ? s.reps : s.phase === 'resting' ? s.rep : s.rep - 1;
+  return html`
+    <div className="flex flex-wrap gap-1.5 mt-3" aria-hidden="true">
+      ${Array.from({ length: s.reps }, (_, i) => html`
+        <span key=${i} className=${cx('h-2 rounded-full transition-all duration-500',
+          i < doneCount ? 'w-6 accent-dot' : i === doneCount ? 'w-6 bg-white/25 accent-ring' : 'w-2.5 bg-white/15')}></span>`)}
+    </div>`;
+}
+
+/** Troubleshooting panel: live mic level from the open stream + what iOS recognition reports. */
+function MicDiagnostics({ s }) {
+  const bar = useRef(null);
+  useEffect(() => {
+    let id;
+    const loop = () => {
+      if (bar.current) bar.current.style.width = Math.round(MicKeeper.level() * 100) + '%';
+      id = requestAnimationFrame(loop);
+    };
+    id = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(id);
+  }, []);
+  return html`
+    <div className="w-full max-w-sm px-2 text-[11px] font-mono text-zinc-500 space-y-1 text-left">
+      <div className="flex items-center gap-2">
+        <span>mic ${s.micStream ? '●' : '○'} level</span>
+        <span className="flex-1 h-1.5 rounded-full bg-white/10 overflow-hidden">
+          <span ref=${bar} className="block h-full bg-emerald-400" style=${{ width: '0%' }}></span>
+        </span>
+      </div>
+      <div>${s.micRestarts} starts · ${s.micResults} results (${s.micIgnored} ignored)</div>
+      <div className="break-words">raw: ${s.micRaw ? '“' + s.micRaw + '”' : '–'}</div>
+      <div className="break-words">${s.micStatus || '–'}</div>
+    </div>`;
+}
+
+function Session({ onExit }) {
+  const s = useSyncExternalStore(engine.subscribe, engine.getSnap);
+  const [stopArmed, setStopArmed] = useState(false);
+  const stopTimer = useRef(0);
+  useEffect(() => () => clearTimeout(stopTimer.current), []);
+  // a spoken "stop, stop" ends the session from the engine side – leave the screen too
+  useEffect(() => { if (s.phase === 'idle') onExit(); }, [s.phase]);
+
+  const colorKey = s.paused ? 'paused' : s.phase;
+  const [c1, c2] = PHASE_COLORS[colorKey] || PHASE_COLORS.idle;
+  const armed = s.phase === 'armed' && !s.paused;
+  const done = s.phase === 'done';
+
+  const onStop = () => {
+    if (stopArmed || s.stopConfirm) { clearTimeout(stopTimer.current); endSession(); onExit(); return; }
+    setStopArmed(true);
+    stopTimer.current = setTimeout(() => setStopArmed(false), 3000);
+  };
+
+  let label, sub;
+  if (s.paused) { label = 'Paused'; sub = s.commandsOn ? 'Say “resume” or tap below' : 'Tap resume to carry on'; }
+  else if (armed) { label = s.listening ? 'Say “Go”' : s.canListen ? 'Get ready' : 'Ready'; sub = `${s.hold}s hold`; }
+  else if (s.phase === 'working') { label = 'Hold'; sub = `of ${fmtClock(s.hold)}s`; }
+  else if (s.phase === 'resting') { label = 'Rest'; sub = s.rep < s.reps ? `next: rep ${s.rep + 1}` : ''; }
+  else if (done) { label = 'Complete'; sub = 'Great work today'; }
+
+  const statusText = s.paused ? 'Paused' : armed ? (s.listening ? 'Listening, say go' : 'Get ready')
+    : s.phase === 'working' ? 'Hold' : s.phase === 'resting' ? 'Rest' : done ? 'Routine complete' : '';
+  const digits = done ? null : fmtClock(s.secs);
+
+  // what the mic is listening for right now
+  const active = s.phase === 'armed' || s.phase === 'working' || s.phase === 'resting';
+  let micHint = '', micExtra = '';
+  if (active && s.paused) { if (s.commandsOn) micHint = s.stopConfirm ? 'say STOP again, or RESUME' : 'say RESUME (or stop)'; }
+  else if (armed) {
+    if (s.canListen) { micHint = 'say GO'; if (s.commandsOn) micExtra = 'or: skip · stop'; }
+    else if (s.commandsOn) micHint = 'say skip or stop';
+  }
+  else if (active && s.commandsOn) micHint = 'pause · skip · stop';
+
+  return html`
+    <div className="phase-root no-select min-h-dvh relative overflow-hidden" style=${{ '--c1': c1, '--c2': c2 }}>
+      <div className="phase-glow absolute inset-0 pointer-events-none" aria-hidden="true"></div>
+      <section aria-label="Exercise session" className="relative max-w-xl mx-auto min-h-dvh flex flex-col px-5"
+        style=${{ paddingTop: 'calc(env(safe-area-inset-top) + 16px)', paddingBottom: 'calc(env(safe-area-inset-bottom) + 16px)' }}>
+
+        <header>
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-xs font-semibold uppercase tracking-[0.2em] text-zinc-400">
+                ${done ? s.routineName : `Exercise ${s.exIndex + 1} of ${s.exCount}`}
+              </div>
+              <h1 className="text-2xl font-bold leading-tight truncate">${done ? 'All done' : s.exName}</h1>
+            </div>
+            <span className=${cx('shrink-0 inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1.5 rounded-full border',
+              s.wakeOn ? 'border-emerald-400/30 text-emerald-300 bg-emerald-400/10' : 'border-white/10 text-zinc-400 bg-white/5')}>
+              <${Icon} name=${s.wakeOn ? 'sun' : 'moon'} className="w-3.5 h-3.5" />
+              ${s.wakeOn ? 'Screen on' : 'May sleep'}
+            </span>
+          </div>
+          ${!done && html`
+            <div className="flex items-center justify-between mt-1">
+              <div className="text-lg font-semibold text-zinc-200">Rep <span className="accent-text font-extrabold">${s.rep}</span> of ${s.reps}</div>
+            </div>
+            <${RepDots} s=${s} />`}
+        </header>
+
+        <div role="status" aria-live="polite" className="sr-only">${statusText}</div>
+
+        <div className="flex-1 flex flex-col justify-center py-4">
+          <${Ring}>
+            <div className="flex items-center gap-2 text-sm font-bold uppercase tracking-[0.3em] accent-text">
+              ${armed && s.listening && html`<span className="w-2.5 h-2.5 rounded-full accent-dot breathe"></span>`}
+              ${label}
+            </div>
+            ${done
+              ? html`<div className="my-2 w-28 h-28 rounded-full accent-bg accent-glow grid place-items-center"><${Icon} name="check" className="w-16 h-16" /></div>`
+              : html`<div aria-hidden="true" className="font-rounded font-extrabold tabular-nums leading-none tracking-tight accent-text"
+                  style=${{ fontSize: digits.length > 3 ? 'min(22vw, 12dvh, 120px)' : 'min(34vw, 18dvh, 180px)' }}>${digits}</div>`}
+            <div className="text-sm text-zinc-400 mt-1">${sub}</div>
+          <//>
+
+          <div className="min-h-[4.5rem] mt-5 flex flex-col items-center justify-start gap-2 text-center">
+            ${micHint && html`
+              <div className=${cx('inline-flex items-center gap-2 px-4 py-2 rounded-full border text-[15px] font-semibold transition',
+                s.listening ? 'border-white/15 bg-white/[0.06] text-white' : 'border-white/5 text-zinc-500')}>
+                <${Icon} name="mic" className=${cx('w-4 h-4', s.listening && 'breathe')} />
+                ${s.listening ? (armed && s.canListen ? 'Listening… say GO' : 'Listening… ' + micHint) : s.micWanted ? 'Starting mic…' : 'Mic off while I talk…'}
+              </div>
+              ${micExtra && html`<div className="text-xs text-zinc-500 -mt-1">${micExtra}</div>`}`}
+            ${s.transcript && html`<div className="text-zinc-300 italic text-[15px] max-w-full truncate">Heard: “${s.transcript}”</div>`}
+            ${s.note && html`<div className="text-amber-200/90 text-sm max-w-sm">${s.note}</div>`}
+            ${store.settings.micDebug && active && html`<${MicDiagnostics} s=${s} />`}
+            ${s.micBlocked && active && html`
+              <button onClick=${retryMic} className=${cx(btnBase, glass, 'h-11 px-4 text-sm')}>
+                <${Icon} name="mic" className="w-4 h-4" /> Retry mic
+              </button>`}
+          </div>
+        </div>
+
+        <div className="space-y-3">
+          ${armed && html`
+            <button onClick=${manualStart} className=${cx(btnBase, 'accent-bg accent-glow w-full h-28 rounded-[2rem] text-4xl font-black tracking-wide')}>
+              <${Icon} name="play" filled className="w-9 h-9" /> START
+            </button>`}
+          ${s.paused && html`
+            <button onClick=${resume} className=${cx(btnBase, 'brand-bg brand-glow w-full h-28 rounded-[2rem] text-4xl font-black tracking-wide')}>
+              <${Icon} name="play" filled className="w-9 h-9" /> RESUME
+            </button>`}
+          ${done
+            ? html`<button onClick=${() => { endSession(); onExit(); }} className=${cx(btnBase, 'accent-bg accent-glow w-full h-20 rounded-[2rem] text-2xl font-bold')}>Back to routines</button>`
+            : html`
+              <div className="grid grid-cols-3 gap-3">
+                <button onClick=${() => pause()} disabled=${armed || s.paused}
+                  className=${cx(btnBase, glass, 'h-20 flex-col gap-1 text-base rounded-3xl')}>
+                  <${Icon} name="pause" className="w-7 h-7" /> Pause
+                </button>
+                <button onClick=${skip} className=${cx(btnBase, glass, 'h-20 flex-col gap-1 text-base rounded-3xl')}>
+                  <${Icon} name="skip" className="w-7 h-7" /> Skip
+                </button>
+                <button onClick=${onStop}
+                  className=${cx(btnBase, 'h-20 flex-col gap-1 text-base rounded-3xl border',
+                    stopArmed || s.stopConfirm ? 'bg-rose-500 text-white border-rose-400' : 'bg-rose-500/10 text-rose-300 border-rose-400/25')}>
+                  <${Icon} name=${stopArmed || s.stopConfirm ? 'x' : 'stop'} className="w-7 h-7" /> ${stopArmed || s.stopConfirm ? 'Tap again' : 'Stop'}
+                </button>
+              </div>`}
+        </div>
+      </section>
+    </div>`;
+}
+
+/* =========================================================================
+   App shell
+   ========================================================================= */
+function App() {
+  const [screen, setScreen] = useState('home');      // home | editor | session
+  const [editId, setEditId] = useState(null);
+  const [editKey, setEditKey] = useState(0);
+  const [showTip, setShowTip] = useState(() => !store.data.tipSeen);
+
+  useEffect(() => { window.scrollTo(0, 0); }, [screen]);
+
+  const begin = useCallback((id) => { if (beginSession(id)) setScreen('session'); }, []);
+  const edit = useCallback((id) => { setEditId(id); setEditKey(k => k + 1); setScreen('editor'); }, []);
+  const closeTip = () => { setShowTip(false); store.data.tipSeen = true; store.save(); };
+
+  return html`
+    <${React.Fragment}>
+      ${screen === 'home' && html`<${Home} onBegin=${begin} onEdit=${edit} onNew=${() => edit(null)} onTips=${() => setShowTip(true)} onPhrases=${() => setScreen('phrases')} />`}
+      ${screen === 'phrases' && html`<${PhrasesEditor} onDone=${() => setScreen('home')} />`}
+      ${screen === 'editor' && html`<${Editor} key=${editKey} routineId=${editId} onDone=${() => setScreen('home')} />`}
+      ${screen === 'session' && html`<${Session} onExit=${() => setScreen('home')} />`}
+      ${showTip && html`<${TipSheet} onClose=${closeTip} />`}
+      <${Toast} />
+    <//>`;
+}
+
+store.load();
+ReactDOM.createRoot(document.getElementById('root')).render(html`<${App} />`);
+</script>
+</body>
+</html>
