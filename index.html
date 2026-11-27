@@ -260,6 +260,8 @@ const store = {
       settings: Object.assign({}, DEFAULT_SETTINGS, d.settings || {}),
       tipSeen: !!d.tipSeen,
       homeHintDismissed: !!d.homeHintDismissed,
+      phraseBag: Array.isArray(d.phraseBag) ? d.phraseBag.map(String) : null,   // rest of the current shuffle
+      lastPhrase: typeof d.lastPhrase === 'string' ? d.lastPhrase : '',
     };
     const s = this.data.settings;
     s.phrases = Array.isArray(s.phrases) ? cleanPhrases(s.phrases) : DEFAULT_PHRASES.slice();
@@ -1128,23 +1130,41 @@ function tickResting() {
 }
 
 /* Shuffle-bag: every phrase is used once, in random order, before any repeats. */
-const phraseBag = { source: null, items: [], last: '' };
+/* Shuffle-bag: every phrase is used once, in random order, before any repeats.
+   The remaining bag is saved with the routines, so a round carries on across app launches
+   (iOS often closes Home Screen apps, which used to start a fresh shuffle every session). */
+function shuffled(list) {
+  const items = list.slice();
+  for (let i = items.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [items[i], items[j]] = [items[j], items[i]];
+  }
+  return items;
+}
+/** Phrases not yet used in the current round (only ones that are still in the list). */
+function phrasesLeft() {
+  const valid = new Set(store.settings.phrases || []);
+  return (store.data.phraseBag || []).filter(p => valid.has(p));
+}
 function nextPhrase() {
   const list = store.settings.phrases || [];
   if (!list.length) return '';
-  if (phraseBag.source !== list || !phraseBag.items.length) {
-    const items = list.slice();
-    for (let i = items.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [items[i], items[j]] = [items[j], items[i]];
-    }
+  let bag = phrasesLeft();
+  if (!bag.length) {
+    bag = shuffled(list);
     // don't start a new round with the phrase we just said
-    if (items.length > 1 && items[items.length - 1] === phraseBag.last) items.unshift(items.pop());
-    phraseBag.source = list;
-    phraseBag.items = items;
+    if (bag.length > 1 && bag[bag.length - 1] === store.data.lastPhrase) bag.unshift(bag.pop());
   }
-  phraseBag.last = phraseBag.items.pop();
-  return phraseBag.last;
+  const p = bag.pop();
+  store.data.phraseBag = bag;
+  store.data.lastPhrase = p;
+  store.save();
+  return p;
+}
+/** A phrase that didn't fit goes back at the end of the current round. */
+function returnPhrase(p) {
+  store.data.phraseBag = [p, ...phrasesLeft()];
+  store.save();
 }
 
 /** Rough spoken length in seconds (≈2.6 words/s at rate 1, plus a little start-up). */
@@ -1161,7 +1181,7 @@ function calloutText(elapsed, left, budget = Infinity) {
   if (!p) return time;
   const full = `${time} ${p}${/[.!?]$/.test(p) ? '' : '!'}`;
   if (speechSeconds(full) <= budget) return full;
-  phraseBag.items.unshift(p);   // didn’t fit: put it back at the end of this round
+  returnPhrase(p);
   return time;
 }
 
@@ -1659,6 +1679,7 @@ function PhrasesEditor({ onDone }) {
   const [draft, setDraft] = useState('');
   const phrases = cleanPhrases(items.map(i => i.text));
   const isDefault = phrases.length === DEFAULT_PHRASES.length && phrases.every((p, i) => p === DEFAULT_PHRASES[i]);
+  const roundLeft = phrasesLeft().length;
 
   const say = (text) => { Speech.unlock(); Speech.speak(text, { interrupt: true }); };
   const add = (e) => {
@@ -1672,6 +1693,7 @@ function PhrasesEditor({ onDone }) {
   const remove = (id) => setItems(list => list.filter(i => i.id !== id));
   const save = () => {
     store.settings.phrases = phrases;
+    store.data.phraseBag = null;   // start a fresh round with the edited list
     store.save();
     toast(phrases.length ? `Saved ${phrases.length} phrases` : 'Saved – call-outs will say the time only');
     onDone();
@@ -1719,6 +1741,7 @@ function PhrasesEditor({ onDone }) {
           <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">Your phrases</h2>
           <span className="text-sm font-semibold tabular-nums brand-text">${phrases.length}</span>
         </div>
+        ${roundLeft > 0 && html`<p className="-mt-1 mb-3 text-xs text-zinc-500">${roundLeft} not used yet in this round. All of them are used before any repeat.</p>`}
 
         ${items.length === 0
           ? html`<p className=${cx(glass, 'rounded-2xl p-5 text-center text-zinc-400')}>No phrases – call-outs will just say the time.</p>`
