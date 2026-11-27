@@ -378,13 +378,18 @@ const Speech = {
     speechSynthesis.speak(u);
   },
 
-  pending: 0,          // utterances queued or playing (the mic stays off while > 0)
+  pending: 0,          // utterances queued or playing
+  quietUntil: 0,       // ignore what the mic hears until this time (our own voice / echo)
+  /** True while we're talking or just finished – anything heard now is probably us. */
+  isBusy() { return this.pending > 0 || performance.now() < this.quietUntil; },
   finishers: new Set(),
   idleTimer: 0,
 
   /** Recognition is always stopped first (mic and speaker conflict on iOS). onDone fires exactly once. */
   speak(text, { interrupt = false, onDone = null } = {}) {
-    Listener.stop();
+    // Keep-mic mode: recognition keeps running and what it hears is ignored while we talk.
+    // (Stopping/aborting it is what breaks iOS recognition after the first command.)
+    if (!Listener.keepRunning()) Listener.stop();
     clearTimeout(this.idleTimer);
     if (!HAS_TTS) { if (onDone) setTimeout(onDone, 0); this.scheduleIdle(); return; }
     if (interrupt) this.cancel();
@@ -402,6 +407,7 @@ const Speech = {
       this.live.delete(u);
       this.finishers.delete(finish);
       this.pending = Math.max(0, this.pending - 1);
+      if (this.pending === 0) this.quietUntil = performance.now() + 700;
       if (onDone) onDone();
       if (this.pending === 0) this.scheduleIdle();
     };
@@ -464,7 +470,7 @@ function matchCommand(texts) {
 function wantListening() {
   if (!SR || Listener.blocked) return false;
   if (document.visibilityState !== 'visible') return false;
-  if (Speech.pending > 0) return false;
+  if (Speech.pending > 0 && !Listener.keepRunning()) return false;
   return allowedCommands().length > 0;
 }
 function syncListening() {
@@ -517,6 +523,9 @@ const Listener = {
 
   available() { return !!SR && !this.blocked; },
 
+  /** Keep one recognition session running through speech instead of stopping it. */
+  keepRunning() { return MicKeeper.wanted() && MicKeeper.isLive(); },
+
   log(ev) {
     this.events.push(ev);
     if (this.events.length > 7) this.events.shift();
@@ -544,11 +553,12 @@ const Listener = {
     }
     const r = new SR();
     r.lang = LANG;
-    r.continuous = false;       // iOS ends sessions on its own anyway; we restart in onend
+    r.continuous = true;        // one long session where supported; iOS may still end it, so we restart in onend
     r.interimResults = true;    // react before the recogniser finalises
     r.maxAlternatives = 3;
     const mine = () => this.rec === r;
     let heardSomething = false;
+    const consumed = {};   // result index -> words already handled or ignored
 
     r.onstart = () => { if (!mine()) return; this.live = true; this.log('start'); };
     r.onaudiostart = () => { if (!mine()) return; this.live = true; this.log('audio'); };
@@ -557,19 +567,29 @@ const Listener = {
     r.onresult = (e) => {
       if (!mine() || !this.wanted) return;
       if (!heardSomething) { heardSomething = true; this.log('result'); }
-      let text = '';
+      const ignoring = Speech.isBusy();
       const texts = [];
-      for (let i = 0; i < e.results.length; i++) {
+      let fresh = '';
+      for (let i = e.resultIndex; i < e.results.length; i++) {
         const res = e.results[i];
-        text += res[0].transcript;
-        for (let j = 0; j < res.length; j++) texts.push(res[j].transcript);
+        const words = res[0].transcript.trim().split(/\s+/).filter(Boolean);
+        const used = consumed[i] || 0;
+        if (ignoring) { consumed[i] = words.length; continue; }   // our own voice
+        if (words.length <= used) continue;                        // nothing new in this result
+        const part = words.slice(used).join(' ');
+        texts.push(part);
+        if (used === 0) for (let j = 1; j < res.length; j++) texts.push(res[j].transcript);
+        fresh += ' ' + part;
       }
-      texts.unshift(text);
-      E.transcript = text.trim();
+      if (ignoring || !texts.length) return;
+      E.transcript = fresh.trim();
       const cmd = matchCommand(texts);
       if (cmd) {
+        // mark everything heard so far as handled, so the same words can't fire again
+        for (let i = 0; i < e.results.length; i++) consumed[i] = e.results[i][0].transcript.trim().split(/\s+/).filter(Boolean).length;
         E.heardCommand = cmd;
-        this.stop();
+        this.log('cmd:' + cmd);
+        if (!this.keepRunning()) this.stop();
         onVoiceCommand(cmd);
       }
       emit();
@@ -630,7 +650,8 @@ const Listener = {
     clearTimeout(this.restartTimer);
     if (this.rec && this.running) {
       if (!this.abortedAt) this.abortedAt = performance.now();
-      try { this.rec.abort(); } catch (e) { /* ignore */ }
+      // graceful stop (abort() seems to leave iOS recognition broken afterwards)
+      try { this.rec.stop(); } catch (e) { /* ignore */ }
     }
     if (was) emit();
   },
@@ -847,7 +868,7 @@ function finishRoutine() {
 function pause(reason = '') {
   if (!isActive() || isPaused()) return;
   E.pausedAt = performance.now();
-  Listener.stop();
+  if (!Listener.keepRunning()) Listener.stop();
   Speech.cancel();
   Speech.scheduleIdle();   // mic back on (if voice commands are on) so "resume" works
   E.note = reason;
