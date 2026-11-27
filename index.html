@@ -111,8 +111,114 @@ const GO_WORD = /\b(go|start)\b/i;
    Data model + storage
    ========================================================================= */
 const STORAGE_KEY = 'physioTimer.v1';
-const DEFAULT_PHRASES = ['Keep going', 'Nice and steady', "You've got this", 'Breathe', 'Doing great', 'Stay strong'];
-const DEFAULT_SETTINGS = { voiceURI: '', rate: 1, volume: 1, countdown: true, announce: 'elapsed', voiceStart: true };
+// Global encouragement phrases (editable in Settings). Kept short so they fit between call-outs.
+const DEFAULT_PHRASES = [
+  'Keep going, you magnificent creature!',
+  'Your knee just sent you a thank-you card.',
+  'Nice and steady, like a sleepy tortoise.',
+  'Somewhere, a physio is smiling.',
+  'You are a superhero in slow motion.',
+  'Hold it like it owes you money.',
+  'Breathe. Muscles love oxygen.',
+  'Legends are made of moments like this.',
+  'That joint is getting smug.',
+  'Steady as a cat on a warm windowsill.',
+  'You have got this. The timer has not.',
+  'Tendons, assemble!',
+  'Rome was not built in a day, but it did do its exercises.',
+  'Your future self is doing a happy dance.',
+  'Calm, strong, and slightly fabulous.',
+  'If this were an Olympic sport, you would medal.',
+  'Keep calm and carry on holding.',
+  'Your quads are writing poetry about you.',
+  'The sofa misses you, but it will cope.',
+  'Hold steady, captain!',
+  'Rumour has it you are unstoppable.',
+  'Wobbling is just dancing in disguise.',
+  'Strong like coffee. Smooth like jazz.',
+  'One small hold for you, one giant leap for your leg.',
+  'You are the boss of this joint. Literally.',
+  'Muscles activated. Excuses deactivated.',
+  'Breathe in confidence. Breathe out biscuits.',
+  'Look at you, doing the thing!',
+  'Nice and slow. Sloths would be proud.',
+  'This is your muscles’ favourite song.',
+  'Hold it like a winning lottery ticket.',
+  'You are doing brilliantly. I checked.',
+  'Gravity is no match for you.',
+  'Steady limbs, steady mind, steady legend.',
+  'Keep going. Snacks await the victorious.',
+  'Your ligaments just high-fived.',
+  'That is the stuff!',
+  'Even the timer is impressed.',
+  'You are stronger than a Monday morning.',
+  'Stay with it, champion.',
+  'Every second counts. I am counting them.',
+  'Joints of steel, heart of gold.',
+  'You make this look easy. It is not.',
+  'Hold firm, like a stubborn jar lid.',
+  'Breathe. You are not defusing a bomb.',
+  'Somewhere, a tiny violin plays for your quads.',
+  'That is how it is done!',
+  'You are a finely tuned machine. Mostly.',
+  'Patience, young grasshopper.',
+  'The physio will never know you nearly stopped.',
+  'Your body is installing an update.',
+  'Strength loading. Please wait.',
+  'You are crushing it. Gently.',
+  'Think of a beach. Now hold.',
+  'Your muscles are filing a glowing report.',
+  'A tower of strength. A slightly wobbly tower.',
+  'Excellent form. Ten out of ten.',
+  'Hold the line!',
+  'You could do this in your sleep. Please do not.',
+  'Mighty oaks were once stubborn acorns.',
+  'Your knee would like to thank the academy.',
+  'Steady on, superstar.',
+  'The cat is watching. Look impressive.',
+  'Progress, one heroic second at a time.',
+  'Channel your inner mountain.',
+  'Fantastic. Truly fantastic.',
+  'This joint venture is going really well.',
+  'You are on a roll. Not literally, stay put.',
+  'This is what greatness feels like. Slightly achy.',
+  'You have survived flat-pack furniture. You can survive this.',
+  'Breathe like a yoga teacher on holiday.',
+  'You are writing your comeback story.',
+  'Nearly there. Probably. I am a timer, not a fortune teller.',
+  'Strong is the new knee.',
+  'Hold it. Own it. Rock it.',
+  'Slow and steady wins the race.',
+  'You are the reason physios love their job.',
+  'Muscles are just enthusiasm with a gym membership.',
+  'Stay strong. The kettle is on standby.',
+  'Hold steady, like a heron on one leg.',
+  'Doing great. Do not let it go to your head.',
+  'You are more stable than my Wi-Fi.',
+  'Feel that? That is improvement knocking.',
+  'Keep going. The tea will not drink itself.',
+  'Cool as a cucumber. A very strong cucumber.',
+  'Absolutely textbook.',
+  'Your physio would frame this moment.',
+  'Hold it like you are carrying the last slice of cake.',
+  'Strength is quietly building. Shh.',
+  'You are an absolute marvel.',
+  'Hold strong, brave adventurer.',
+  'One more second of awesome. And another.',
+  'Those muscles are listening. Keep it up.',
+  'Smooth, steady, superb.',
+  'Your body is having a growth spurt. Of strength.',
+  'Brilliant. Keep doing exactly that.',
+  'If joints could cheer, yours would be shouting.',
+  'You are not shaking. You are vibrating with power.',
+  'Home straight. Possibly. Keep going anyway.',
+  'You are doing amazing. That is not a script. Well, it is.',
+];
+const DEFAULT_SETTINGS = { voiceURI: '', rate: 1, volume: 1, countdown: true, announce: 'elapsed', voiceStart: true, phrases: DEFAULT_PHRASES };
+
+function cleanPhrases(list) {
+  return (Array.isArray(list) ? list : []).map(s => String(s).trim()).filter(Boolean);
+}
 
 function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 8); }
 function clone(o) { return JSON.parse(JSON.stringify(o)); }
@@ -122,10 +228,8 @@ function clampInt(value, fallback, min, max) {
   return Math.min(max, Math.max(min, n));
 }
 
+// Note: older saved exercises had their own `phrases` list; it's dropped here (phrases are global now).
 function makeExercise(o = {}) {
-  const phrases = Array.isArray(o.phrases)
-    ? o.phrases.map(s => String(s).trim()).filter(Boolean)
-    : DEFAULT_PHRASES.slice();
   return {
     id: o.id || uid(),
     name: String(o.name || 'Exercise').trim() || 'Exercise',
@@ -133,7 +237,6 @@ function makeExercise(o = {}) {
     reps: clampInt(o.reps, 5, 1, 100),
     rest: clampInt(o.rest, 15, 0, 3600),
     interval: clampInt(o.interval, 10, 3, 600),
-    phrases,
     mode: o.mode === 'auto' ? 'auto' : 'go',
   };
 }
@@ -159,7 +262,12 @@ const store = {
       tipSeen: !!d.tipSeen,
       homeHintDismissed: !!d.homeHintDismissed,
     };
-    if (!raw) this.save();
+    const s = this.data.settings;
+    s.phrases = Array.isArray(s.phrases) ? cleanPhrases(s.phrases) : DEFAULT_PHRASES.slice();
+    // one-off migration: strip the old per-exercise phrase lists from saved routines
+    const hadOldPhrases = Array.isArray(d.routines) &&
+      d.routines.some(r => r && Array.isArray(r.exercises) && r.exercises.some(e => e && 'phrases' in e));
+    if (!raw || hadOldPhrases) this.save();
   },
   save() {
     try { localStorage.setItem(STORAGE_KEY, JSON.stringify(this.data)); }
@@ -674,7 +782,7 @@ function tickWorking() {
     const left = ex.hold - markT;
     const fresh = t - markT < 1.5;                // skip stale marks after a stall
     const clashes = useCountdown && left <= 4.5;  // leave room for 3-2-1
-    if (fresh && !clashes && left >= 1) Speech.speak(calloutText(markT, left, ex));
+    if (fresh && !clashes && left >= 1) Speech.speak(calloutText(markT, left));
   }
 }
 
@@ -688,14 +796,30 @@ function tickResting() {
   }
 }
 
-let lastPhrase = '';
-function calloutText(elapsed, left, ex) {
+/* Shuffle-bag: every phrase is used once, in random order, before any repeats. */
+const phraseBag = { source: null, items: [], last: '' };
+function nextPhrase() {
+  const list = store.settings.phrases || [];
+  if (!list.length) return '';
+  if (phraseBag.source !== list || !phraseBag.items.length) {
+    const items = list.slice();
+    for (let i = items.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [items[i], items[j]] = [items[j], items[i]];
+    }
+    // don't start a new round with the phrase we just said
+    if (items.length > 1 && items[items.length - 1] === phraseBag.last) items.unshift(items.pop());
+    phraseBag.source = list;
+    phraseBag.items = items;
+  }
+  phraseBag.last = phraseBag.items.pop();
+  return phraseBag.last;
+}
+
+function calloutText(elapsed, left) {
   const time = store.settings.announce === 'remaining' ? `${spokenTime(left)} left.` : `${spokenTime(elapsed)}.`;
-  const phrases = ex.phrases;
-  if (!phrases.length) return time;
-  let p = phrases[Math.floor(Math.random() * phrases.length)];
-  if (phrases.length > 1 && p === lastPhrase) p = phrases[(phrases.indexOf(p) + 1) % phrases.length];
-  lastPhrase = p;
+  const p = nextPhrase();
+  if (!p) return time;
   return `${time} ${p}${/[.!?]$/.test(p) ? '' : '!'}`;
 }
 
@@ -880,7 +1004,7 @@ function envWarnings() {
   return w;
 }
 
-function Settings() {
+function Settings({ onPhrases }) {
   const s = store.settings;
   const voices = useVoices();
   const [open, setOpen] = useState(false);
@@ -920,6 +1044,14 @@ function Settings() {
             <${Segmented} label="Call-outs announce" value=${s.announce} onChange=${v => set('announce', v)}
               options=${[{ value: 'elapsed', label: 'Time elapsed' }, { value: 'remaining', label: 'Time left' }]} />
           </div>
+          <button type="button" onClick=${onPhrases}
+            className=${cx('w-full flex items-center gap-3 p-4 rounded-2xl bg-white/5 border border-white/10 text-left active:bg-white/10', focusRing)}>
+            <span className="flex-1">
+              <span className="block text-base font-medium text-white">Encouragement phrases</span>
+              <span className="block text-sm text-zinc-400">${s.phrases.length ? `${s.phrases.length} phrases, shuffled into every call-out` : 'None – call-outs say the time only'}</span>
+            </span>
+            <${Icon} name="chevron" className="w-5 h-5 text-zinc-400" />
+          </button>
           <div className="divide-y divide-white/10">
             <${Toggle} label="3-2-1 countdown" hint="At the end of each hold" checked=${!!s.countdown} onChange=${v => set('countdown', v)} />
             <${Toggle} label="Start reps by saying “go”" hint=${SR ? 'Uses the microphone while waiting' : 'Not available in this browser'}
@@ -986,7 +1118,7 @@ function AddToHomeHint() {
     </div>`;
 }
 
-function Home({ onBegin, onEdit, onNew, onTips }) {
+function Home({ onBegin, onEdit, onNew, onTips, onPhrases }) {
   useSyncExternalStore(store.subscribe, store.getVersion);
   const routines = store.data.routines;
   const warnings = envWarnings();
@@ -1022,7 +1154,7 @@ function Home({ onBegin, onEdit, onNew, onTips }) {
           <${Icon} name="plus" className="w-5 h-5" /> New routine
         </button>
 
-        <${Settings} />
+        <${Settings} onPhrases=${onPhrases} />
 
         <div className="mt-6 flex justify-center gap-2">
           <button onClick=${onTips} className=${cx('text-sm text-zinc-400 underline underline-offset-4 min-h-12 px-3 rounded-lg', focusRing)}>
@@ -1128,12 +1260,6 @@ function Editor({ routineId, onDone }) {
                 <${Segmented} label="Starting each rep" value=${ex.mode} onChange=${v => setEx(i, { mode: v })}
                   options=${[{ value: 'go', label: 'Say “go” every rep' }, { value: 'auto', label: 'Auto-start after rest' }]} />
               </div>
-              <div className="mt-4">
-                <label htmlFor=${'ph-' + ex.id} className="block text-xs font-semibold uppercase tracking-wider text-zinc-400 mb-1.5">Encouragement (one per line)</label>
-                <textarea id=${'ph-' + ex.id} rows="4" value=${ex.phrases.join('\n')}
-                  onChange=${e => setEx(i, { phrases: e.target.value.split('\n') })}
-                  className=${cx(fieldCls, 'h-auto py-3 leading-snug')}></textarea>
-              </div>
               <div className="mt-4 flex gap-2">
                 <button type="button" disabled=${i === 0} onClick=${() => move(i, -1)} aria-label=${`Move exercise ${i + 1} up`}
                   className=${cx(btnBase, 'h-12 w-12 bg-white/5 border border-white/10')}><${Icon} name="up" className="w-5 h-5" /></button>
@@ -1155,6 +1281,122 @@ function Editor({ routineId, onDone }) {
           <button onClick=${del} className=${cx(btnBase, 'mt-3 w-full h-14 text-rose-300')}>
             <${Icon} name="trash" className="w-5 h-5" /> Delete routine
           </button>`}
+      </main>
+    </div>`;
+}
+
+/* =========================================================================
+   Encouragement phrases screen (global list)
+   ========================================================================= */
+/** Single-phrase textarea that grows to fit its text; Return finishes editing instead of adding a line. */
+function AutoText({ value, onChange, label }) {
+  const ref = useRef(null);
+  React.useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = el.scrollHeight + 'px';
+  }, [value]);
+  return html`
+    <textarea ref=${ref} rows="1" value=${value} aria-label=${label} enterKeyHint="done" spellCheck="true"
+      onChange=${e => onChange(e.target.value.replace(/\n/g, ' '))}
+      onKeyDown=${e => { if (e.key === 'Enter') { e.preventDefault(); e.target.blur(); } }}
+      className="flex-1 min-w-0 min-h-12 py-3 px-1 bg-transparent text-base leading-snug text-white outline-none rounded-lg resize-none overflow-hidden focus:bg-white/5"></textarea>`;
+}
+
+function PhrasesEditor({ onDone }) {
+  const toItems = list => list.map(text => ({ id: uid(), text }));
+  const [items, setItems] = useState(() => toItems(store.settings.phrases));
+  const [draft, setDraft] = useState('');
+  const phrases = cleanPhrases(items.map(i => i.text));
+  const isDefault = phrases.length === DEFAULT_PHRASES.length && phrases.every((p, i) => p === DEFAULT_PHRASES[i]);
+
+  const say = (text) => { Speech.unlock(); Speech.speak(text, { interrupt: true }); };
+  const add = (e) => {
+    e.preventDefault();
+    const t = draft.trim();
+    if (!t) return;
+    setItems(list => [{ id: uid(), text: t }, ...list]);
+    setDraft('');
+  };
+  const update = (id, text) => setItems(list => list.map(i => i.id === id ? { ...i, text } : i));
+  const remove = (id) => setItems(list => list.filter(i => i.id !== id));
+  const save = () => {
+    store.settings.phrases = phrases;
+    store.save();
+    toast(phrases.length ? `Saved ${phrases.length} phrases` : 'Saved – call-outs will say the time only');
+    onDone();
+  };
+  const restore = () => {
+    if (!isDefault && !confirm('Replace your list with the 100 built-in phrases?')) return;
+    setItems(toItems(DEFAULT_PHRASES));
+  };
+  const clearAll = () => {
+    if (phrases.length && !confirm('Remove all phrases? Call-outs will just say the time.')) return;
+    setItems([]);
+  };
+  const sample = () => {
+    if (!phrases.length) { toast('No phrases to try'); return; }
+    say(phrases[Math.floor(Math.random() * phrases.length)]);
+  };
+
+  const iconBtn = cx(btnBase, 'w-11 h-11 shrink-0 rounded-xl text-zinc-400 active:bg-white/10');
+  return html`
+    <div className="min-h-dvh relative">
+      <div className="home-glow fixed inset-0 pointer-events-none" aria-hidden="true"></div>
+      <header className="sticky top-0 z-20 bg-[#07070a]/75 backdrop-blur-xl border-b border-white/5"
+        style=${{ paddingTop: 'env(safe-area-inset-top)' }}>
+        <div className="max-w-xl mx-auto px-3 h-16 flex items-center justify-between">
+          <button onClick=${onDone} className=${cx(btnBase, 'h-12 px-4 text-zinc-300')}>Cancel</button>
+          <h1 className="text-lg font-bold">Encouragement</h1>
+          <button onClick=${save} className=${cx(btnBase, 'brand-bg h-11 px-5')}>Save</button>
+        </div>
+      </header>
+
+      <main className="relative max-w-xl mx-auto px-5 pt-6 pb-16">
+        <p className="text-zinc-400 text-[15px] mb-5">
+          Shuffled into every timed call-out, e.g. “10 seconds. <span className="text-zinc-200">Hold it like it owes you money.</span>”
+          Each one is used once before any repeat. Keep them short so they finish before the next call-out.
+        </p>
+
+        <form onSubmit=${add} className="flex gap-2 mb-6">
+          <input type="text" value=${draft} onChange=${e => setDraft(e.target.value)} enterKeyHint="done"
+            aria-label="New phrase" placeholder="Add a phrase…" autoComplete="off" className=${fieldCls} />
+          <button type="submit" disabled=${!draft.trim()} aria-label="Add phrase"
+            className=${cx(btnBase, 'brand-bg w-14 h-14 shrink-0')}><${Icon} name="plus" className="w-6 h-6" /></button>
+        </form>
+
+        <div className="flex items-center justify-between mb-2">
+          <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">Your phrases</h2>
+          <span className="text-sm font-semibold tabular-nums brand-text">${phrases.length}</span>
+        </div>
+
+        ${items.length === 0
+          ? html`<p className=${cx(glass, 'rounded-2xl p-5 text-center text-zinc-400')}>No phrases – call-outs will just say the time.</p>`
+          : html`
+            <ul className=${cx(glass, 'rounded-3xl divide-y divide-white/[0.06] overflow-hidden')}>
+              ${items.map((item, i) => html`
+                <li key=${item.id} className="flex items-start gap-1 pl-3 pr-1.5 py-1">
+                  <span className="w-7 shrink-0 pt-[15px] text-xs font-semibold tabular-nums text-zinc-500 font-rounded">${i + 1}</span>
+                  <${AutoText} value=${item.text} onChange=${v => update(item.id, v)} label=${'Phrase ' + (i + 1)} />
+                  <button type="button" onClick=${() => say(item.text)} disabled=${!item.text.trim()}
+                    aria-label=${'Hear phrase ' + (i + 1)} className=${iconBtn}><${Icon} name="speaker" className="w-5 h-5" /></button>
+                  <button type="button" onClick=${() => remove(item.id)}
+                    aria-label=${'Delete phrase ' + (i + 1)} className=${cx(iconBtn, 'active:text-rose-300')}><${Icon} name="x" className="w-5 h-5" /></button>
+                </li>`)}
+            </ul>`}
+
+        <div className="mt-5 grid grid-cols-2 gap-3">
+          <button type="button" onClick=${sample} className=${cx(btnBase, glass, 'h-14 text-base')}>
+            <${Icon} name="speaker" className="w-5 h-5" /> Try a random one
+          </button>
+          <button type="button" onClick=${restore} disabled=${isDefault} className=${cx(btnBase, glass, 'h-14 text-base')}>
+            Restore 100 defaults
+          </button>
+        </div>
+        <button type="button" onClick=${clearAll} disabled=${items.length === 0} className=${cx(btnBase, 'mt-3 w-full h-12 text-rose-300')}>
+          <${Icon} name="trash" className="w-5 h-5" /> Remove all
+        </button>
       </main>
     </div>`;
 }
@@ -1350,7 +1592,8 @@ function App() {
 
   return html`
     <${React.Fragment}>
-      ${screen === 'home' && html`<${Home} onBegin=${begin} onEdit=${edit} onNew=${() => edit(null)} onTips=${() => setShowTip(true)} />`}
+      ${screen === 'home' && html`<${Home} onBegin=${begin} onEdit=${edit} onNew=${() => edit(null)} onTips=${() => setShowTip(true)} onPhrases=${() => setScreen('phrases')} />`}
+      ${screen === 'phrases' && html`<${PhrasesEditor} onDone=${() => setScreen('home')} />`}
       ${screen === 'editor' && html`<${Editor} key=${editKey} routineId=${editId} onDone=${() => setScreen('home')} />`}
       ${screen === 'session' && html`<${Session} onExit=${() => setScreen('home')} />`}
       ${showTip && html`<${TipSheet} onClose=${closeTip} />`}
