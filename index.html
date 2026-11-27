@@ -213,7 +213,7 @@ const DEFAULT_PHRASES = [
   'Home straight. Possibly. Keep going anyway.',
   'You are doing amazing. That is not a script. Well, it is.',
 ];
-const DEFAULT_SETTINGS = { voiceURI: '', rate: 1, volume: 1, countdown: true, announce: 'elapsed', voiceStart: true, voiceCommands: true, micDebug: true, phrases: DEFAULT_PHRASES };
+const DEFAULT_SETTINGS = { voiceURI: '', rate: 1, volume: 1, countdown: true, announce: 'elapsed', voiceStart: true, voiceCommands: true, keepMicOpen: true, micDebug: true, phrases: DEFAULT_PHRASES };
 
 function cleanPhrases(list) {
   return (Array.isArray(list) ? list : []).map(s => String(s).trim()).filter(Boolean);
@@ -471,75 +471,57 @@ function syncListening() {
   if (wantListening()) Listener.start(); else Listener.stop();
 }
 
+/* Keeps a getUserMedia mic stream open for the whole session. On iOS, once speechSynthesis
+   has spoken, the audio session drops to playback-only and later recognition sessions start
+   but receive no audio. An open capture stream keeps the session in play-and-record mode.
+   Opening it from the "Begin session" tap also makes the permission prompt appear up front. */
+const MicKeeper = {
+  stream: null,
+  wanted() {
+    const s = store.settings;
+    return !!SR && !!s.keepMicOpen && (s.voiceStart || s.voiceCommands) &&
+      !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+  },
+  isLive() { return !!this.stream && this.stream.getAudioTracks().some(t => t.readyState === 'live'); },
+  async open() {
+    if (!this.wanted()) return true;
+    if (this.isLive()) return true;
+    this.close();
+    try {
+      this.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      return true;
+    } catch (e) {
+      this.stream = null;
+      return false;
+    }
+  },
+  close() {
+    if (this.stream) this.stream.getTracks().forEach(t => t.stop());
+    this.stream = null;
+  },
+};
+
 const Listener = {
-  rec: null,           // one recogniser, reused (iOS gets flaky when many are created/aborted)
+  rec: null,           // current recogniser (a fresh one per recognition session)
   wanted: false,       // we want the mic on
   running: false,      // start() called and onend not yet received
-  live: false,         // iOS confirmed it's capturing audio (onaudiostart/onstart)
+  live: false,         // iOS confirmed it's capturing audio
   blocked: false,
   restartTimer: 0,
   quickEnds: 0,
   startedAt: 0,
-  status: '',          // short diagnostic shown on the session screen
-  restarts: 0,
   abortedAt: 0,
+  restarts: 0,
+  events: [],          // recent recogniser events, shown in the diagnostics line
+  status: '',
 
   available() { return !!SR && !this.blocked; },
 
-  setStatus(s) { this.status = s; emit(); },
-
-  ensureRec() {
-    if (this.rec) return this.rec;
-    const r = new SR();
-    r.lang = LANG;
-    r.continuous = true;        // fewer restarts where supported; iOS still ends sessions, so we restart in onend
-    r.interimResults = true;    // react before the recogniser finalises
-    r.maxAlternatives = 3;
-
-    r.onstart = () => { this.live = true; this.setStatus('listening'); };
-    r.onaudiostart = () => { this.live = true; this.setStatus('listening'); };
-    r.onresult = (e) => {
-      if (!this.wanted) return;
-      // look only at the newest results so old words in a continuous session can't re-trigger
-      const texts = [];
-      let latest = '';
-      for (let i = e.resultIndex; i < e.results.length; i++) {
-        const res = e.results[i];
-        latest += res[0].transcript;
-        for (let j = 0; j < res.length; j++) texts.push(res[j].transcript);
-      }
-      texts.unshift(latest);
-      E.transcript = latest.trim() || E.transcript;
-      const cmd = matchCommand(texts);
-      if (cmd) {
-        E.heardCommand = cmd;
-        this.stop();
-        onVoiceCommand(cmd);
-      }
-      emit();
-    };
-    r.onerror = (e) => {
-      if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
-        this.blocked = true;
-        this.wanted = false;
-        E.note = 'Mic or speech recognition was blocked. Check Siri is on and mic access is allowed. The buttons still work.';
-      }
-      this.setStatus('error: ' + e.error);
-    };
-    r.onend = () => {
-      this.running = false;
-      this.live = false;
-      if (!this.wanted) { this.setStatus('off'); return; }
-      // iOS ends sessions by itself – restart while still wanted (short, capped back-off if it fails fast)
-      const quick = performance.now() - this.startedAt < 800;
-      this.quickEnds = quick ? this.quickEnds + 1 : 0;
-      const delay = quick ? Math.min(500, 80 * this.quickEnds) : 0;
-      this.setStatus(quick ? 'restarting…' : 'restarting');
-      clearTimeout(this.restartTimer);
-      this.restartTimer = setTimeout(() => this.begin(), delay);
-    };
-    this.rec = r;
-    return r;
+  log(ev) {
+    this.events.push(ev);
+    if (this.events.length > 7) this.events.shift();
+    this.status = this.events.join(' › ');
+    emit();
   },
 
   start() {
@@ -552,43 +534,91 @@ const Listener = {
   begin() {
     if (!this.wanted) return;
     if (this.running) {
-      // never start while a session is still open/closing; but if iOS never sent onend after
-      // an abort, don't stay stuck – treat it as ended after 1.5 s
-      if (this.abortedAt && performance.now() - this.abortedAt > 1500) { this.running = false; this.live = false; }
+      // wait for the previous session to close; if iOS never reports onend after an abort, give up on it
+      if (this.abortedAt && performance.now() - this.abortedAt > 1200) this.discard();
       else {
         clearTimeout(this.restartTimer);
-        this.restartTimer = setTimeout(() => this.begin(), 300);
+        this.restartTimer = setTimeout(() => this.begin(), 250);
         return;
       }
     }
-    const r = this.ensureRec();
+    const r = new SR();
+    r.lang = LANG;
+    r.continuous = false;       // iOS ends sessions on its own anyway; we restart in onend
+    r.interimResults = true;    // react before the recogniser finalises
+    r.maxAlternatives = 3;
+    const mine = () => this.rec === r;
+    let heardSomething = false;
+
+    r.onstart = () => { if (!mine()) return; this.live = true; this.log('start'); };
+    r.onaudiostart = () => { if (!mine()) return; this.live = true; this.log('audio'); };
+    r.onsoundstart = () => { if (mine()) this.log('sound'); };
+    r.onspeechstart = () => { if (mine()) this.log('speech'); };
+    r.onresult = (e) => {
+      if (!mine() || !this.wanted) return;
+      if (!heardSomething) { heardSomething = true; this.log('result'); }
+      let text = '';
+      const texts = [];
+      for (let i = 0; i < e.results.length; i++) {
+        const res = e.results[i];
+        text += res[0].transcript;
+        for (let j = 0; j < res.length; j++) texts.push(res[j].transcript);
+      }
+      texts.unshift(text);
+      E.transcript = text.trim();
+      const cmd = matchCommand(texts);
+      if (cmd) {
+        E.heardCommand = cmd;
+        this.stop();
+        onVoiceCommand(cmd);
+      }
+      emit();
+    };
+    r.onerror = (e) => {
+      if (!mine()) return;
+      if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
+        this.blocked = true;
+        this.wanted = false;
+        E.note = 'Mic or speech recognition was blocked. Check Siri is on and mic access is allowed. The buttons still work.';
+      }
+      this.log('err:' + e.error);
+    };
+    r.onend = () => {
+      if (!mine()) return;
+      this.rec = null;
+      this.running = false;
+      this.live = false;
+      this.log('end');
+      if (!this.wanted) return;
+      // restart while still wanted (short, capped back-off if it keeps ending immediately)
+      const quick = performance.now() - this.startedAt < 800;
+      this.quickEnds = quick ? this.quickEnds + 1 : 0;
+      clearTimeout(this.restartTimer);
+      this.restartTimer = setTimeout(() => this.begin(), quick ? Math.min(500, 80 * this.quickEnds) : 0);
+    };
+
     try {
       r.start();
+      this.rec = r;
       this.running = true;
       this.abortedAt = 0;
       this.startedAt = performance.now();
       this.restarts++;
-      this.setStatus('starting');
-      this.busyCount = 0;
     } catch (err) {
-      // InvalidStateError: previous session hasn't fully ended yet – try again shortly.
-      // If it keeps refusing, the recogniser is wedged: replace it with a fresh one.
-      this.busyCount = (this.busyCount || 0) + 1;
-      if (this.busyCount >= 3) { this.discardRec(); this.busyCount = 0; this.setStatus('new recogniser'); }
-      else this.setStatus('busy, retrying');
+      this.log('start failed');
       clearTimeout(this.restartTimer);
-      this.restartTimer = setTimeout(() => this.begin(), 200);
+      this.restartTimer = setTimeout(() => this.begin(), 300);
     }
   },
 
-  discardRec() {
+  discard() {
     const r = this.rec;
     this.rec = null;
     this.running = false;
     this.live = false;
     this.abortedAt = 0;
     if (r) {
-      r.onstart = r.onaudiostart = r.onresult = r.onerror = r.onend = null;
+      r.onstart = r.onaudiostart = r.onsoundstart = r.onspeechstart = r.onresult = r.onerror = r.onend = null;
       try { r.abort(); } catch (e) { /* ignore */ }
     }
   },
@@ -596,12 +626,11 @@ const Listener = {
   stop() {
     const was = this.wanted;
     this.wanted = false;
-    clearTimeout(this.restartTimer);
     this.live = false;
+    clearTimeout(this.restartTimer);
     if (this.rec && this.running) {
       if (!this.abortedAt) this.abortedAt = performance.now();
       try { this.rec.abort(); } catch (e) { /* ignore */ }
-      // `running` is cleared in onend; begin() waits for that
     }
     if (was) emit();
   },
@@ -649,6 +678,7 @@ const E = {
   lastCount: Infinity,  // last 3-2-1 number spoken
   getReadySaid: false,
   heardCommand: '',     // last voice command recognised (shown on screen)
+  sessionId: 0,         // invalidates async work from a previous session
   stopConfirmUntil: 0,  // "stop" said once: a second "stop" before this time ends the session
   transcript: '',
   note: '',
@@ -712,6 +742,7 @@ function buildSnap() {
     micWanted: Listener.wanted,
     micStatus: Listener.status,
     micRestarts: Listener.restarts,
+    micStream: MicKeeper.isLive(),
     canListen: canVoiceStart(),
     commandsOn: voiceCommandsOn(),
     stopConfirm: E.stopConfirmUntil > performance.now(),
@@ -740,7 +771,19 @@ function beginSession(routineId) {
   E.note = !SR ? 'Voice control isn’t available in this browser – use the buttons.' : '';
   startLoop();
   const ex = currentEx();
-  arm(`${ex.name}. ${ex.reps} reps of ${spokenTime(ex.hold)}.`);
+  const intro = `${ex.name}. ${ex.reps} reps of ${spokenTime(ex.hold)}.`;
+  if (!MicKeeper.wanted()) { arm(intro); return true; }
+
+  // Ask for the mic now (from the tap), and start talking once it's sorted.
+  const session = ++E.sessionId;
+  setPhase('armed');
+  E.note = 'Allow the microphone to use voice control.';
+  emit();
+  MicKeeper.open().then(ok => {
+    if (session !== E.sessionId || E.phase !== 'armed') return;
+    E.note = ok ? '' : 'Microphone not available – voice control may not work. The buttons still do.';
+    arm(intro);
+  });
   return true;
 }
 
@@ -794,6 +837,7 @@ function exerciseComplete() {
 
 function finishRoutine() {
   Listener.stop();
+  MicKeeper.close();
   setPhase('done');
   stopLoop();
   Wake.release();
@@ -818,6 +862,7 @@ function resume() {
   E.note = '';
   E.stopConfirmUntil = 0;
   if (!Wake.lock) Wake.acquire();
+  if (!MicKeeper.isLive()) MicKeeper.open();  // iOS may have ended it while paused/backgrounded
   if (E.phase === 'armed') { arm('', { silent: true }); return; }
   Speech.speak('Resuming');
   emit();
@@ -869,12 +914,15 @@ function manualStart() {
 function retryMic() {
   Listener.blocked = false;
   E.note = '';
+  MicKeeper.open();
   syncListening(); // from a tap
   emit();
 }
 
 function endSession() {
+  E.sessionId++;
   Listener.stop();
+  MicKeeper.close();
   Speech.cancel();
   stopLoop();
   Wake.release();
@@ -1202,6 +1250,8 @@ function Settings({ onPhrases }) {
               checked=${!!s.voiceStart && !!SR} disabled=${!SR} onChange=${v => set('voiceStart', v)} />
             <${Toggle} label="Voice commands" hint=${SR ? 'Say pause, skip, stop or resume. Keeps the mic on during a session' : 'Not available in this browser'}
               checked=${!!s.voiceCommands && !!SR} disabled=${!SR} onChange=${v => set('voiceCommands', v)} />
+            <${Toggle} label="Keep mic open during sessions" hint="Fixes iOS ignoring voice after the app speaks. Turn off if call-outs sound quieter"
+              checked=${!!s.keepMicOpen && !!SR} disabled=${!SR} onChange=${v => set('keepMicOpen', v)} />
             <${Toggle} label="Show mic diagnostics" hint="Small status line on the session screen, for troubleshooting"
               checked=${!!s.micDebug} onChange=${v => set('micDebug', v)} />
           </div>
@@ -1698,7 +1748,7 @@ function Session({ onExit }) {
               ${micExtra && html`<div className="text-xs text-zinc-500 -mt-1">${micExtra}</div>`}`}
             ${s.transcript && html`<div className="text-zinc-300 italic text-[15px] max-w-full truncate">Heard: “${s.transcript}”</div>`}
             ${s.note && html`<div className="text-amber-200/90 text-sm max-w-sm">${s.note}</div>`}
-            ${store.settings.micDebug && active && html`<div className="text-[11px] font-mono text-zinc-500">mic: ${s.micStatus || '–'} · starts ${s.micRestarts}</div>`}
+            ${store.settings.micDebug && active && html`<div className="text-[11px] font-mono text-zinc-500 max-w-full px-2 break-words">mic ${s.micStream ? '●' : '○'} · ${s.micRestarts} starts · ${s.micStatus || '–'}</div>`}
             ${s.micBlocked && active && html`
               <button onClick=${retryMic} className=${cx(btnBase, glass, 'h-11 px-4 text-sm')}>
                 <${Icon} name="mic" className="w-4 h-4" /> Retry mic
