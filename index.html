@@ -407,7 +407,7 @@ const Speech = {
       this.live.delete(u);
       this.finishers.delete(finish);
       this.pending = Math.max(0, this.pending - 1);
-      if (this.pending === 0) this.quietUntil = performance.now() + 400;
+      if (this.pending === 0) this.quietUntil = performance.now() + 900;
       if (onDone) onDone();
       if (this.pending === 0) this.scheduleIdle();
     };
@@ -425,7 +425,7 @@ const Speech = {
   /** When speech has finished, give the speaker a moment to go quiet, then let the mic back on. */
   scheduleIdle() {
     clearTimeout(this.idleTimer);
-    this.idleTimer = setTimeout(afterSpeech, 120);
+    this.idleTimer = setTimeout(afterSpeech, 450);
   },
 
   cancel() {
@@ -600,10 +600,10 @@ const Listener = {
     if (!this.wanted) return;
     if (this.running) {
       // wait for the previous session to close; if iOS never reports onend after an abort, give up on it
-      if (this.abortedAt && performance.now() - this.abortedAt > 800) this.discard();
+      if (this.abortedAt && performance.now() - this.abortedAt > 1200) this.discard();
       else {
         clearTimeout(this.restartTimer);
-        this.restartTimer = setTimeout(() => this.begin(), 40);
+        this.restartTimer = setTimeout(() => this.begin(), 250);
         return;
       }
     }
