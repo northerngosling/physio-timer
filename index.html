@@ -369,8 +369,10 @@ const Speech = {
     return uri ? this.voices().find(v => v.voiceURI === uri) || null : null;
   },
   /** Call synchronously inside a tap handler: iOS only allows speech after a user gesture. */
+  unlocked: false,
   unlock() {
     if (!HAS_TTS) return;
+    this.unlocked = true;
     const u = new SpeechSynthesisUtterance(' ');
     u.volume = 0;
     this.live.add(u);
@@ -392,18 +394,24 @@ const Speech = {
     if (!Listener.keepRunning()) Listener.stop();
     clearTimeout(this.idleTimer);
     if (!HAS_TTS) { if (onDone) setTimeout(onDone, 0); this.scheduleIdle(); return; }
-    if (interrupt) this.cancel();
+    if (interrupt) {
+      // Only cancel if something is actually playing: Safari can drop a phrase started right after cancel().
+      if (speechSynthesis.speaking || speechSynthesis.pending) this.cancel();
+      else Array.from(this.finishers).forEach(f => f());
+    }
     const s = store.settings;
-    const u = new SpeechSynthesisUtterance(text);
-    const v = this.selectedVoice();
-    if (v) { u.voice = v; u.lang = v.lang; } else { u.lang = LANG; }
-    u.rate = Number(s.rate) || 1;
-    u.volume = Math.min(1, Math.max(0, Number(s.volume)));
+    const rate = Number(s.rate) || 1;
+    let u = null;
     let finished = false;
+    let started = false;
+    let retried = false;
+    let timer = 0, watchdog = 0;
+
     const finish = () => {
       if (finished) return;
       finished = true;
       clearTimeout(timer);
+      clearTimeout(watchdog);
       this.live.delete(u);
       this.finishers.delete(finish);
       this.pending = Math.max(0, this.pending - 1);
@@ -411,15 +419,43 @@ const Speech = {
       if (onDone) onDone();
       if (this.pending === 0) this.scheduleIdle();
     };
-    // safety net: iOS sometimes never fires onend
-    const timer = setTimeout(finish, 2000 + (text.length * 90) / u.rate);
-    u.onend = finish;
-    u.onerror = finish;
-    this.live.add(u);
+
+    // iOS sometimes silently drops an utterance (e.g. straight after cancel(), or while the
+    // audio is switching to record mode when the mic opens). If it never starts, say it again once.
+    const retry = () => {
+      if (finished || started || retried) return;
+      retried = true;
+      this.live.delete(u);
+      setTimeout(() => { if (!finished && !started) utter(); }, 150);
+    };
+    const check = () => {
+      if (finished || started) return;
+      if (speechSynthesis.speaking) { watchdog = setTimeout(check, 500); return; } // still queued behind another phrase
+      if (!retried) retry(); else finish();
+    };
+
+    const utter = () => {
+      u = new SpeechSynthesisUtterance(text);
+      const v = this.selectedVoice();
+      if (v) { u.voice = v; u.lang = v.lang; } else { u.lang = LANG; }
+      u.rate = rate;
+      u.volume = Math.min(1, Math.max(0, Number(s.volume)));
+      u.onstart = () => { started = true; };
+      u.onend = finish;
+      u.onerror = () => { if (!started && !retried) retry(); else finish(); };
+      this.live.add(u);
+      // safety net: iOS sometimes never fires onend
+      clearTimeout(timer);
+      timer = setTimeout(finish, 2000 + (text.length * 90) / rate);
+      clearTimeout(watchdog);
+      watchdog = setTimeout(check, 1500);
+      if (speechSynthesis.paused) speechSynthesis.resume();
+      speechSynthesis.speak(u);
+    };
+
     this.finishers.add(finish);
     this.pending++;
-    if (speechSynthesis.paused) speechSynthesis.resume();
-    speechSynthesis.speak(u);
+    utter();
   },
 
   /** When speech has finished, give the speaker a moment to go quiet, then let the mic back on. */
@@ -873,7 +909,10 @@ function beginSession(routineId) {
   MicKeeper.open().then(ok => {
     if (session !== E.sessionId || E.phase !== 'armed') return;
     E.note = ok ? '' : 'Microphone not available – voice control may not work. The buttons still do.';
-    arm(intro);
+    // give iOS a moment to finish switching audio to record-and-play before talking
+    setTimeout(() => {
+      if (session === E.sessionId && E.phase === 'armed') arm(intro);
+    }, ok ? 400 : 0);
   });
   return true;
 }
@@ -998,7 +1037,7 @@ function onVoiceCommand(cmd) {
 }
 
 function manualStart() {
-  Speech.unlock();
+  if (!Speech.unlocked) Speech.unlock();   // already unlocked by "Begin session"; re-unlocking would need a cancel
   if (E.phase === 'armed' && !isPaused()) startRep();
 }
 
