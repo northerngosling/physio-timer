@@ -387,9 +387,9 @@ const Speech = {
 
   /** Recognition is always stopped first (mic and speaker conflict on iOS). onDone fires exactly once. */
   speak(text, { interrupt = false, onDone = null } = {}) {
-    // Keep-mic mode: recognition keeps running and what it hears is ignored while we talk.
-    // (Stopping/aborting it is what breaks iOS recognition after the first command.)
-    if (!Listener.keepRunning()) Listener.stop();
+    // Stop recognition (gracefully) as soon as we start talking: it can't hear anything useful
+    // while we speak, and letting it close now means it's ready to restart the moment we finish.
+    Listener.stop();
     clearTimeout(this.idleTimer);
     if (!HAS_TTS) { if (onDone) setTimeout(onDone, 0); this.scheduleIdle(); return; }
     if (interrupt) this.cancel();
@@ -407,7 +407,7 @@ const Speech = {
       this.live.delete(u);
       this.finishers.delete(finish);
       this.pending = Math.max(0, this.pending - 1);
-      if (this.pending === 0) this.quietUntil = performance.now() + 900;
+      if (this.pending === 0) this.quietUntil = performance.now() + 250;   // brief guard for the speaker tail
       if (onDone) onDone();
       if (this.pending === 0) this.scheduleIdle();
     };
@@ -425,7 +425,7 @@ const Speech = {
   /** When speech has finished, give the speaker a moment to go quiet, then let the mic back on. */
   scheduleIdle() {
     clearTimeout(this.idleTimer);
-    this.idleTimer = setTimeout(afterSpeech, 450);
+    this.idleTimer = setTimeout(afterSpeech, 100);
   },
 
   cancel() {
@@ -470,7 +470,7 @@ function matchCommand(texts) {
 function wantListening() {
   if (!SR || Listener.blocked) return false;
   if (document.visibilityState !== 'visible') return false;
-  if (Speech.pending > 0 && !Listener.keepRunning()) return false;
+  if (Speech.pending > 0) return false;
   return allowedCommands().length > 0;
 }
 /** After the app has spoken: on iOS, speech output appears to leave mic capture dead, so
@@ -600,10 +600,10 @@ const Listener = {
     if (!this.wanted) return;
     if (this.running) {
       // wait for the previous session to close; if iOS never reports onend after an abort, give up on it
-      if (this.abortedAt && performance.now() - this.abortedAt > 1200) this.discard();
+      if (this.abortedAt && performance.now() - this.abortedAt > 800) this.discard();
       else {
         clearTimeout(this.restartTimer);
-        this.restartTimer = setTimeout(() => this.begin(), 250);
+        this.restartTimer = setTimeout(() => this.begin(), 40);
         return;
       }
     }
