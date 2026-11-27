@@ -45,6 +45,7 @@ Routines are stored on the phone, and **Safari and the Home Screen app keep sepa
 - Keep **Siri** enabled (Settings → Siri). iPhone speech recognition depends on it.
 - Turn off the **silent switch** and turn the volume up. Spoken call-outs are muted on silent.
 - Tap **Begin session**, allow the microphone, and say "go" (or "start") when it shows *Listening… say GO*. The big **START** button always works too.
+- **Voice commands** during a session: say **"pause"**, **"skip"** (or "next") and **"stop"**. While paused, say **"resume"** (or "continue"/"go"). To make sure a stray word can't end your session, **"stop" pauses first and asks for confirmation**: say "stop" again within 10 seconds to end, or "resume" to carry on. The mic switches off while the app is talking, so it can't hear itself. You can turn this off with **Voice commands** in settings, which keeps the mic off during holds and rests.
 - Call-outs mix the time with an **encouragement phrase**. There are 100 built in, shared by all exercises and shuffled so none repeats until every one has been used. To edit, add, delete, preview or restore them, go to **Voice & session settings → Encouragement phrases**.
 - Keep the app in front. If you switch apps or lock the phone, the session pauses, and you tap **RESUME** to carry on.
 - Keeping the screen on during a session needs iOS 18.4+ in a Home Screen app (iOS 16.4+ in Safari). On older versions, set Auto-Lock to "Never" while exercising.

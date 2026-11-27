@@ -105,7 +105,6 @@ const IS_STANDALONE = window.navigator.standalone === true ||
 // navigator.standalone only exists on iOS/iPadOS Safari: false = in a Safari tab
 const IS_IOS_SAFARI_TAB = window.navigator.standalone === false;
 const LANG = /^en/i.test(navigator.language || '') ? navigator.language : 'en-US';
-const GO_WORD = /\b(go|start)\b/i;
 
 /* =========================================================================
    Data model + storage
@@ -214,7 +213,7 @@ const DEFAULT_PHRASES = [
   'Home straight. Possibly. Keep going anyway.',
   'You are doing amazing. That is not a script. Well, it is.',
 ];
-const DEFAULT_SETTINGS = { voiceURI: '', rate: 1, volume: 1, countdown: true, announce: 'elapsed', voiceStart: true, phrases: DEFAULT_PHRASES };
+const DEFAULT_SETTINGS = { voiceURI: '', rate: 1, volume: 1, countdown: true, announce: 'elapsed', voiceStart: true, voiceCommands: true, phrases: DEFAULT_PHRASES };
 
 function cleanPhrases(list) {
   return (Array.isArray(list) ? list : []).map(s => String(s).trim()).filter(Boolean);
@@ -378,12 +377,18 @@ const Speech = {
     u.onend = u.onerror = () => this.live.delete(u);
     speechSynthesis.speak(u);
   },
+
+  pending: 0,          // utterances queued or playing (the mic stays off while > 0)
+  finishers: new Set(),
+  idleTimer: 0,
+
   /** Recognition is always stopped first (mic and speaker conflict on iOS). onDone fires exactly once. */
   speak(text, { interrupt = false, onDone = null } = {}) {
     Listener.stop();
-    if (!HAS_TTS) { if (onDone) setTimeout(onDone, 0); return; }
+    clearTimeout(this.idleTimer);
+    if (!HAS_TTS) { if (onDone) setTimeout(onDone, 0); this.scheduleIdle(); return; }
+    if (interrupt) this.cancel();
     const s = store.settings;
-    if (interrupt) speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(text);
     const v = this.selectedVoice();
     if (v) { u.voice = v; u.lang = v.lang; } else { u.lang = LANG; }
@@ -395,22 +400,77 @@ const Speech = {
       finished = true;
       clearTimeout(timer);
       this.live.delete(u);
+      this.finishers.delete(finish);
+      this.pending = Math.max(0, this.pending - 1);
       if (onDone) onDone();
+      if (this.pending === 0) this.scheduleIdle();
     };
     // safety net: iOS sometimes never fires onend
     const timer = setTimeout(finish, 2000 + (text.length * 90) / u.rate);
     u.onend = finish;
     u.onerror = finish;
     this.live.add(u);
+    this.finishers.add(finish);
+    this.pending++;
     if (speechSynthesis.paused) speechSynthesis.resume();
     speechSynthesis.speak(u);
   },
-  cancel() { if (HAS_TTS) speechSynthesis.cancel(); },
+
+  /** When speech has finished, give the speaker a moment to go quiet, then let the mic back on. */
+  scheduleIdle() {
+    clearTimeout(this.idleTimer);
+    this.idleTimer = setTimeout(syncListening, 450);
+  },
+
+  cancel() {
+    if (HAS_TTS) speechSynthesis.cancel();
+    // iOS doesn't always fire onend/onerror for cancelled utterances – settle them ourselves
+    Array.from(this.finishers).forEach(f => f());
+  },
 };
 
 /* =========================================================================
-   Speech input (webkitSpeechRecognition) – only runs while armed
+   Speech input (webkitSpeechRecognition)
+   Runs during a session whenever the app isn't talking: waiting for "go", and listening
+   for "pause", "skip", "stop" and "resume". iOS ends recognition on its own, so it's
+   restarted in onend; `continuous` isn't relied on.
    ========================================================================= */
+const COMMAND_WORDS = {
+  go:     /\b(go|start)\b/i,
+  resume: /\b(resume|continue|carry on|go|start|unpause)\b/i,
+  pause:  /\b(pause|paws|pores|pause it)\b/i,
+  skip:   /\b(skip|next)\b/i,
+  stop:   /\b(stop|finish|end session)\b/i,
+};
+
+/** Which spoken commands make sense right now, in priority order. */
+function allowedCommands() {
+  const s = store.settings;
+  const cmds = s.voiceCommands ? true : false;
+  if (!isActive()) return [];
+  if (isPaused()) return cmds ? ['stop', 'resume', 'skip'] : [];
+  if (E.phase === 'armed') return [...(cmds ? ['stop', 'skip'] : []), ...(s.voiceStart ? ['go'] : [])];
+  return cmds ? ['stop', 'pause', 'skip'] : [];
+}
+
+function matchCommand(texts) {
+  for (const cmd of allowedCommands()) {
+    if (texts.some(t => COMMAND_WORDS[cmd].test(t))) return cmd;
+  }
+  return null;
+}
+
+/** Should the mic be on right now? */
+function wantListening() {
+  if (!SR || Listener.blocked) return false;
+  if (document.visibilityState !== 'visible') return false;
+  if (Speech.pending > 0) return false;
+  return allowedCommands().length > 0;
+}
+function syncListening() {
+  if (wantListening()) Listener.start(); else Listener.stop();
+}
+
 const Listener = {
   rec: null,
   wanted: false,
@@ -419,10 +479,11 @@ const Listener = {
   startedAt: 0,
   retryTimer: 0,
 
-  available() { return !!SR && store.settings.voiceStart && !this.blocked; },
+  available() { return !!SR && !this.blocked; },
 
   start() {
     if (!this.available()) return;
+    if (this.wanted) return;
     this.wanted = true;
     this.spawn();
     emit();
@@ -433,25 +494,32 @@ const Listener = {
     const r = new SR();
     r.lang = LANG;
     r.continuous = false;       // iOS ends sessions on its own anyway; we restart in onend
-    r.interimResults = true;    // react to "go" before the recogniser finalises
+    r.interimResults = true;    // react before the recogniser finalises
     r.maxAlternatives = 3;
 
     r.onresult = (e) => {
-      let text = '', heard = false;
+      let text = '';
+      const texts = [];
       for (let i = 0; i < e.results.length; i++) {
         const res = e.results[i];
         text += res[0].transcript;
-        for (let j = 0; j < res.length; j++) if (GO_WORD.test(res[j].transcript)) heard = true;
+        for (let j = 0; j < res.length; j++) texts.push(res[j].transcript);
       }
+      texts.unshift(text);
       E.transcript = text.trim();
+      const cmd = matchCommand(texts);
+      if (cmd) {
+        E.heardCommand = cmd;
+        this.stop();          // a fresh recogniser starts later, so one utterance can't fire twice
+        onVoiceCommand(cmd);
+      }
       emit();
-      if (heard) { this.stop(); onGoHeard(); }
     };
     r.onerror = (e) => {
       if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
         this.blocked = true;
         this.wanted = false;
-        E.note = 'Mic or speech recognition was blocked. Check Siri is on and mic access is allowed. START still works.';
+        E.note = 'Mic or speech recognition was blocked. Check Siri is on and mic access is allowed. The buttons still work.';
         emit();
       } else if (e.error !== 'no-speech' && e.error !== 'aborted') {
         E.transcript = '(recogniser: ' + e.error + ')';
@@ -461,7 +529,7 @@ const Listener = {
     r.onend = () => {
       if (this.rec === r) this.rec = null;
       if (!this.wanted) return;
-      // iOS stops recognition by itself after a pause – restart while still armed, backing off if it fails fast
+      // restart while still wanted, backing off if it keeps failing fast
       const quick = performance.now() - this.startedAt < 1000;
       this.quickEnds = quick ? this.quickEnds + 1 : 0;
       const delay = quick ? Math.min(3000, 200 * 2 ** this.quickEnds) : 100;
@@ -533,7 +601,8 @@ const E = {
   lastMark: 0,          // last call-out interval index announced
   lastCount: Infinity,  // last 3-2-1 number spoken
   getReadySaid: false,
-  armToken: 0,          // invalidates stale "start listening" callbacks
+  heardCommand: '',     // last voice command recognised (shown on screen)
+  stopConfirmUntil: 0,  // "stop" said once: a second "stop" before this time ends the session
   transcript: '',
   note: '',
   lastSecs: -1,
@@ -571,6 +640,9 @@ function progress() {
   if (E.phase === 'done') return 1;
   return 0;
 }
+const canVoiceStart = () => !!SR && !Listener.blocked && !!store.settings.voiceStart;
+const voiceCommandsOn = () => !!SR && !Listener.blocked && !!store.settings.voiceCommands;
+
 function buildSnap() {
   const ex = E.routine ? currentEx() : null;
   return {
@@ -586,10 +658,13 @@ function buildSnap() {
     exCount: E.routine ? E.routine.exercises.length : 0,
     nextName: E.routine && E.exIndex < E.routine.exercises.length - 1 ? E.routine.exercises[E.exIndex + 1].name : '',
     transcript: E.transcript,
+    heardCommand: E.heardCommand,
     note: E.note,
     micBlocked: Listener.blocked,
     listening: Listener.wanted,
-    canListen: Listener.available(),
+    canListen: canVoiceStart(),
+    commandsOn: voiceCommandsOn(),
+    stopConfirm: E.stopConfirmUntil > performance.now(),
     wakeOn: !!Wake.lock,
     secs: displaySecs(),
   };
@@ -610,29 +685,24 @@ function beginSession(routineId) {
   E.exIndex = 0;
   E.rep = 1;
   E.transcript = '';
-  E.note = !SR ? 'Voice start isn’t available in this browser – use START.'
-         : !store.settings.voiceStart ? 'Voice start is off in settings – use START.' : '';
+  E.heardCommand = '';
+  E.stopConfirmUntil = 0;
+  E.note = !SR ? 'Voice control isn’t available in this browser – use the buttons.' : '';
   startLoop();
   const ex = currentEx();
   arm(`${ex.name}. ${ex.reps} reps of ${spokenTime(ex.hold)}.`);
   return true;
 }
 
-/** Wait for the user: listen for "go" (if possible) and offer the manual START button. */
+/** Wait for the user: listen for "go" (if enabled) and offer the manual START button.
+    The mic switches on by itself once the prompt has been spoken (see Speech.scheduleIdle). */
 function arm(lead = '', { silent = false } = {}) {
   const ex = currentEx();
   setPhase('armed');
   E.transcript = '';
-  const token = ++E.armToken;
-  const cue = Listener.available() ? 'Ready when you are.' : 'Tap start when ready.'; // avoids the word "go"
-  const listen = () => {
-    // short gap so the tail of our own voice isn't heard by the mic
-    setTimeout(() => {
-      if (token === E.armToken && E.phase === 'armed' && !isPaused()) Listener.start();
-    }, 350);
-  };
-  if (silent) listen();
-  else Speech.speak(`${lead} Rep ${E.rep} of ${ex.reps}. ${cue}`.trim(), { onDone: listen });
+  const cue = canVoiceStart() ? 'Ready when you are.' : 'Tap start when ready.'; // avoids the word "go"
+  if (silent) syncListening();
+  else Speech.speak(`${lead} Rep ${E.rep} of ${ex.reps}. ${cue}`.trim());
 }
 
 function onGoHeard() {
@@ -640,8 +710,6 @@ function onGoHeard() {
 }
 
 function startRep() {
-  E.armToken++;
-  Listener.stop();
   const ex = currentEx();
   E.transcript = '';
   setPhase('working');
@@ -675,7 +743,6 @@ function exerciseComplete() {
 }
 
 function finishRoutine() {
-  E.armToken++;
   Listener.stop();
   setPhase('done');
   stopLoop();
@@ -686,19 +753,20 @@ function finishRoutine() {
 function pause(reason = '') {
   if (!isActive() || isPaused()) return;
   E.pausedAt = performance.now();
-  E.armToken++;
   Listener.stop();
   Speech.cancel();
+  Speech.scheduleIdle();   // mic back on (if voice commands are on) so "resume" works
   E.note = reason;
   emit();
 }
 
 function resume() {
   if (!isPaused()) return;
-  Speech.unlock();  // resume is a tap: refresh the iOS speech unlock (helps after backgrounding)
+  Speech.unlock();  // when tapped, refreshes the iOS speech unlock (helps after backgrounding)
   E.pausedTotal += performance.now() - E.pausedAt;
   E.pausedAt = null;
   E.note = '';
+  E.stopConfirmUntil = 0;
   if (!Wake.lock) Wake.acquire();
   if (E.phase === 'armed') { arm('', { silent: true }); return; }
   Speech.speak('Resuming');
@@ -709,12 +777,37 @@ function skip() {
   if (!isActive()) return;
   E.pausedAt = null;
   E.note = '';
+  E.stopConfirmUntil = 0;
   Speech.cancel();
   if (E.phase === 'working') holdComplete();
   else if (E.phase === 'resting') restComplete();
   else if (E.phase === 'armed') {
     if (E.rep < currentEx().reps) { E.rep++; arm('Skipped.'); }
     else exerciseComplete();
+  }
+}
+
+/** Spoken commands. "stop" needs saying twice (within 10 s) so a stray word can't end the session. */
+function onVoiceCommand(cmd) {
+  if (cmd === 'go') { onGoHeard(); return; }
+  if (cmd === 'pause') {
+    pause('Paused. Say “resume” or tap RESUME to carry on.');
+    Speech.speak('Paused. Say resume when you are ready.');
+    return;
+  }
+  if (cmd === 'resume') { resume(); return; }
+  if (cmd === 'skip') { skip(); return; }
+  if (cmd === 'stop') {
+    if (E.stopConfirmUntil > performance.now()) {
+      endSession();
+      Speech.speak('Session stopped. See you next time.');
+      return;
+    }
+    E.stopConfirmUntil = performance.now() + 10000;
+    if (!isPaused()) pause();
+    E.note = 'Say “stop” again to end the session, or “resume” to carry on.';
+    Speech.speak('Stop the session? Say stop again to end, or resume to carry on.');
+    emit();
   }
 }
 
@@ -726,18 +819,18 @@ function manualStart() {
 function retryMic() {
   Listener.blocked = false;
   E.note = '';
-  if (E.phase === 'armed' && !isPaused()) Listener.start(); // from a tap
+  syncListening(); // from a tap
   emit();
 }
 
 function endSession() {
-  E.armToken++;
   Listener.stop();
   Speech.cancel();
   stopLoop();
   Wake.release();
   E.phase = 'idle';
   E.pausedAt = null;
+  E.stopConfirmUntil = 0;
   emit();
 }
 
@@ -830,6 +923,7 @@ document.addEventListener('visibilitychange', () => {
   } else {
     if (Wake.wanted && !Wake.lock) Wake.acquire(); // the lock is dropped automatically whenever the page is hidden
     if (!isActive()) Updater.check();
+    else syncListening(); // e.g. paused: listen again for 'resume'
   }
 });
 
@@ -1056,6 +1150,8 @@ function Settings({ onPhrases }) {
             <${Toggle} label="3-2-1 countdown" hint="At the end of each hold" checked=${!!s.countdown} onChange=${v => set('countdown', v)} />
             <${Toggle} label="Start reps by saying “go”" hint=${SR ? 'Uses the microphone while waiting' : 'Not available in this browser'}
               checked=${!!s.voiceStart && !!SR} disabled=${!SR} onChange=${v => set('voiceStart', v)} />
+            <${Toggle} label="Voice commands" hint=${SR ? 'Say pause, skip, stop or resume. Keeps the mic on during a session' : 'Not available in this browser'}
+              checked=${!!s.voiceCommands && !!SR} disabled=${!SR} onChange=${v => set('voiceCommands', v)} />
           </div>
           <button type="button" onClick=${() => { Speech.unlock(); Speech.speak('10 seconds. Keep going!', { interrupt: true }); }}
             className=${cx(btnBase, glass, 'w-full h-14 text-base')}>
@@ -1463,6 +1559,8 @@ function Session({ onExit }) {
   const [stopArmed, setStopArmed] = useState(false);
   const stopTimer = useRef(0);
   useEffect(() => () => clearTimeout(stopTimer.current), []);
+  // a spoken "stop, stop" ends the session from the engine side – leave the screen too
+  useEffect(() => { if (s.phase === 'idle') onExit(); }, [s.phase]);
 
   const colorKey = s.paused ? 'paused' : s.phase;
   const [c1, c2] = PHASE_COLORS[colorKey] || PHASE_COLORS.idle;
@@ -1470,13 +1568,13 @@ function Session({ onExit }) {
   const done = s.phase === 'done';
 
   const onStop = () => {
-    if (stopArmed) { clearTimeout(stopTimer.current); endSession(); onExit(); return; }
+    if (stopArmed || s.stopConfirm) { clearTimeout(stopTimer.current); endSession(); onExit(); return; }
     setStopArmed(true);
     stopTimer.current = setTimeout(() => setStopArmed(false), 3000);
   };
 
   let label, sub;
-  if (s.paused) { label = 'Paused'; sub = 'Tap resume to carry on'; }
+  if (s.paused) { label = 'Paused'; sub = s.commandsOn ? 'Say “resume” or tap below' : 'Tap resume to carry on'; }
   else if (armed) { label = s.listening ? 'Say “Go”' : s.canListen ? 'Get ready' : 'Ready'; sub = `${s.hold}s hold`; }
   else if (s.phase === 'working') { label = 'Hold'; sub = `of ${fmtClock(s.hold)}s`; }
   else if (s.phase === 'resting') { label = 'Rest'; sub = s.rep < s.reps ? `next: rep ${s.rep + 1}` : ''; }
@@ -1485,6 +1583,16 @@ function Session({ onExit }) {
   const statusText = s.paused ? 'Paused' : armed ? (s.listening ? 'Listening, say go' : 'Get ready')
     : s.phase === 'working' ? 'Hold' : s.phase === 'resting' ? 'Rest' : done ? 'Routine complete' : '';
   const digits = done ? null : fmtClock(s.secs);
+
+  // what the mic is listening for right now
+  const active = s.phase === 'armed' || s.phase === 'working' || s.phase === 'resting';
+  let micHint = '', micExtra = '';
+  if (active && s.paused) { if (s.commandsOn) micHint = s.stopConfirm ? 'say STOP again, or RESUME' : 'say RESUME (or stop)'; }
+  else if (armed) {
+    if (s.canListen) { micHint = 'say GO'; if (s.commandsOn) micExtra = 'or: skip · stop'; }
+    else if (s.commandsOn) micHint = 'say skip or stop';
+  }
+  else if (active && s.commandsOn) micHint = 'pause · skip · stop';
 
   return html`
     <div className="phase-root no-select min-h-dvh relative overflow-hidden" style=${{ '--c1': c1, '--c2': c2 }}>
@@ -1529,15 +1637,16 @@ function Session({ onExit }) {
           <//>
 
           <div className="min-h-[4.5rem] mt-5 flex flex-col items-center justify-start gap-2 text-center">
-            ${armed && s.canListen && html`
+            ${micHint && html`
               <div className=${cx('inline-flex items-center gap-2 px-4 py-2 rounded-full border text-[15px] font-semibold transition',
                 s.listening ? 'border-white/15 bg-white/[0.06] text-white' : 'border-white/5 text-zinc-500')}>
                 <${Icon} name="mic" className=${cx('w-4 h-4', s.listening && 'breathe')} />
-                ${s.listening ? 'Listening… say GO' : 'Mic waiting…'}
-              </div>`}
+                ${s.listening ? (armed && s.canListen ? 'Listening… say GO' : 'Listening… ' + micHint) : 'Mic off while I talk…'}
+              </div>
+              ${micExtra && html`<div className="text-xs text-zinc-500 -mt-1">${micExtra}</div>`}`}
             ${s.transcript && html`<div className="text-zinc-300 italic text-[15px] max-w-full truncate">Heard: “${s.transcript}”</div>`}
             ${s.note && html`<div className="text-amber-200/90 text-sm max-w-sm">${s.note}</div>`}
-            ${s.micBlocked && armed && html`
+            ${s.micBlocked && active && html`
               <button onClick=${retryMic} className=${cx(btnBase, glass, 'h-11 px-4 text-sm')}>
                 <${Icon} name="mic" className="w-4 h-4" /> Retry mic
               </button>`}
@@ -1566,8 +1675,8 @@ function Session({ onExit }) {
                 </button>
                 <button onClick=${onStop}
                   className=${cx(btnBase, 'h-20 flex-col gap-1 text-base rounded-3xl border',
-                    stopArmed ? 'bg-rose-500 text-white border-rose-400' : 'bg-rose-500/10 text-rose-300 border-rose-400/25')}>
-                  <${Icon} name=${stopArmed ? 'x' : 'stop'} className="w-7 h-7" /> ${stopArmed ? 'Tap again' : 'Stop'}
+                    stopArmed || s.stopConfirm ? 'bg-rose-500 text-white border-rose-400' : 'bg-rose-500/10 text-rose-300 border-rose-400/25')}>
+                  <${Icon} name=${stopArmed || s.stopConfirm ? 'x' : 'stop'} className="w-7 h-7" /> ${stopArmed || s.stopConfirm ? 'Tap again' : 'Stop'}
                 </button>
               </div>`}
         </div>
