@@ -7,8 +7,17 @@
 <meta name="theme-color" content="#07070a">
 <title>Physio Timer</title>
 
+<!-- Home Screen web app -->
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Physio">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+
 <!-- Tailwind CSS v4 (browser build: compiles classes at runtime, incl. ones React adds later) -->
-<script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4.3.5"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4.3.5" crossorigin></script>
 <style type="text/tailwindcss">
   @theme {
     --font-rounded: ui-rounded, "SF Pro Rounded", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
@@ -22,8 +31,12 @@
   @property --c2 { syntax: '<color>'; inherits: true; initial-value: #fb7185; }
 
   html, body { background: #07070a; color: #fafafa; margin: 0; }
+  /* no rubber-band bounce: feels like a native app, and stops the session screen sliding around */
+  html, body { overscroll-behavior: none; }
   body { -webkit-text-size-adjust: 100%; -webkit-tap-highlight-color: transparent; }
-  button { touch-action: manipulation; }
+  /* no text-selection / long-press callouts on controls */
+  button, [role="switch"], [role="radio"] { touch-action: manipulation; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  .no-select { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 
   .phase-root { transition: --c1 .7s ease, --c2 .7s ease; }
   .accent-bg   { background-image: linear-gradient(135deg, var(--c1), var(--c2)); color: #0b0b0f; }
@@ -89,6 +102,8 @@ const HAS_TTS = 'speechSynthesis' in window && 'SpeechSynthesisUtterance' in win
 const HAS_WAKE_LOCK = 'wakeLock' in navigator;
 const IS_STANDALONE = window.navigator.standalone === true ||
   (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
+// navigator.standalone only exists on iOS/iPadOS Safari: false = in a Safari tab
+const IS_IOS_SAFARI_TAB = window.navigator.standalone === false;
 const LANG = /^en/i.test(navigator.language || '') ? navigator.language : 'en-US';
 const GO_WORD = /\b(go|start)\b/i;
 
@@ -142,6 +157,7 @@ const store = {
       routines: Array.isArray(d.routines) ? d.routines.map(makeRoutine) : [seedRoutine()],
       settings: Object.assign({}, DEFAULT_SETTINGS, d.settings || {}),
       tipSeen: !!d.tipSeen,
+      homeHintDismissed: !!d.homeHintDismissed,
     };
     if (!raw) this.save();
   },
@@ -165,6 +181,47 @@ function toast(msg) {
   clearTimeout(toastBus.timer);
   toastBus.timer = setTimeout(() => toastBus.listeners.forEach(f => f('')), 2600);
 }
+
+/* =========================================================================
+   Offline support + updates
+   - sw.js caches the app and CDN libraries so it opens without signal.
+   - A Home Screen app has no reload button and iOS resumes it from memory, so when the app
+     comes back to the front (and no session is running) we check whether index.html changed
+     on the server and offer a one-tap reload.
+   ========================================================================= */
+const CAN_USE_SW = 'serviceWorker' in navigator && window.isSecureContext && location.protocol !== 'file:';
+if (CAN_USE_SW) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('./sw.js').catch(err => console.warn('Service worker failed', err));
+  });
+}
+// Ask for durable storage so iOS doesn't evict saved routines under storage pressure.
+if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+
+const Updater = {
+  baseline: null,
+  available: false,
+  listeners: new Set(),
+  subscribe: (fn) => { Updater.listeners.add(fn); return () => Updater.listeners.delete(fn); },
+  getAvailable: () => Updater.available,
+  async hash() {
+    const res = await fetch('./', { cache: 'no-store' });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const digest = await crypto.subtle.digest('SHA-256', await res.arrayBuffer());
+    return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
+  },
+  async check() {
+    if (!CAN_USE_SW || !window.crypto || !crypto.subtle || this.available) return;
+    try {
+      const h = await this.hash();
+      if (this.baseline === null) this.baseline = h;
+      else if (h !== this.baseline) { this.available = true; this.listeners.forEach(f => f()); }
+    } catch (e) { /* offline – try again next time */ }
+  },
+};
+Updater.check(); // record the version we're running
+
+function reloadApp() { location.reload(); }
 
 /* =========================================================================
    Helpers
@@ -646,8 +703,9 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') {
     // iOS suspends timers, speech and the mic in the background – pause cleanly rather than drift
     if (isActive() && !isPaused()) pause('Paused while the app was in the background.');
-  } else if (Wake.wanted && !Wake.lock) {
-    Wake.acquire(); // the lock is dropped automatically whenever the page is hidden
+  } else {
+    if (Wake.wanted && !Wake.lock) Wake.acquire(); // the lock is dropped automatically whenever the page is hidden
+    if (!isActive()) Updater.check();
   }
 });
 
@@ -767,8 +825,10 @@ function TipSheet({ onClose }) {
   const tips = [
     ['siri', 'Keep Siri enabled', 'Settings → Siri. Safari’s speech recognition needs Siri & Dictation, or “go” won’t be heard.'],
     ['speaker', 'Silent switch off, volume up', 'Spoken call-outs are muted when the phone is on silent.'],
-    ['phone', 'Use a Safari tab', 'Not a Home Screen app. Voice features are more reliable in Safari itself.'],
-    ['mic', 'Allow the microphone', 'Safari will ask the first time you start a session.'],
+    IS_STANDALONE
+      ? ['phone', 'Keep the app in front', 'Switching apps or locking the phone pauses the session. Tap resume to carry on.']
+      : ['phone', 'Add it to your Home Screen', 'Tap Share → Add to Home Screen for a full-screen app that works offline.'],
+    ['mic', 'Allow the microphone', 'iPhone will ask the first time you start a session.'],
   ];
   return html`
     <div className="fixed inset-0 z-40 flex items-end justify-center bg-black/70 backdrop-blur-sm p-3"
@@ -814,8 +874,9 @@ function envWarnings() {
   if (location.protocol === 'file:' || !window.isSecureContext) w.push('This page isn’t on HTTPS. Microphone access needs HTTPS – see the README for free hosting.');
   if (!SR) w.push('Speech recognition isn’t available here, so saying “go” won’t work. The START button still works.');
   if (!HAS_TTS) w.push('Spoken call-outs aren’t supported in this browser.');
-  if (!HAS_WAKE_LOCK) w.push('Screen Wake Lock isn’t supported (needs iOS 16.4+). Set Auto-Lock to “Never” while exercising.');
-  if (IS_STANDALONE) w.push('Opened as a Home Screen app – voice features work more reliably in a Safari tab.');
+  if (!HAS_WAKE_LOCK) w.push(IS_STANDALONE
+    ? 'Keeping the screen on isn’t supported here (Home Screen apps need iOS 18.4+). Set Auto-Lock to “Never” while exercising.'
+    : 'Keeping the screen on isn’t supported (needs iOS 16.4+). Set Auto-Lock to “Never” while exercising.');
   return w;
 }
 
@@ -900,6 +961,31 @@ function RoutineCard({ r, onBegin, onEdit, i }) {
     </li>`;
 }
 
+function UpdateBanner() {
+  const available = useSyncExternalStore(Updater.subscribe, Updater.getAvailable);
+  if (!available) return null;
+  return html`
+    <div role="status" className=${cx(glass, 'rise mb-6 rounded-2xl pl-4 pr-2 py-2 flex items-center gap-3 border-fuchsia-300/30')}>
+      <span className="flex-1 text-sm text-zinc-200">A new version is available.</span>
+      <button onClick=${reloadApp} className=${cx(btnBase, 'brand-bg h-11 px-4 text-sm')}>Update</button>
+    </div>`;
+}
+
+function AddToHomeHint() {
+  const [hidden, setHidden] = useState(() => !IS_IOS_SAFARI_TAB || !!store.data.homeHintDismissed);
+  if (hidden) return null;
+  const dismiss = () => { store.data.homeHintDismissed = true; store.save(); setHidden(true); };
+  return html`
+    <div className=${cx(glass, 'mb-6 rounded-2xl p-4 flex items-start gap-3')}>
+      <span className="shrink-0 w-10 h-10 rounded-xl grid place-items-center bg-white/5 text-fuchsia-300"><${Icon} name="phone" className="w-5 h-5" /></span>
+      <div className="flex-1 text-sm">
+        <div className="font-semibold text-white">Make it full screen</div>
+        <div className="text-zinc-400">Tap Share → <b className="text-zinc-200">Add to Home Screen</b> to use it like an app, offline too. Note: routines saved here in Safari don’t carry over to the Home Screen app.</div>
+      </div>
+      <button onClick=${dismiss} aria-label="Dismiss" className=${cx(btnBase, 'w-10 h-10 text-zinc-400')}><${Icon} name="x" className="w-5 h-5" /></button>
+    </div>`;
+}
+
 function Home({ onBegin, onEdit, onNew, onTips }) {
   useSyncExternalStore(store.subscribe, store.getVersion);
   const routines = store.data.routines;
@@ -916,6 +1002,9 @@ function Home({ onBegin, onEdit, onNew, onTips }) {
             <p className="text-sm text-zinc-400 mt-1">Voice-guided holds. Say “go”.</p>
           </div>
         </header>
+
+        <${UpdateBanner} />
+        <${AddToHomeHint} />
 
         ${warnings.length > 0 && html`
           <div className="space-y-2 mb-6">
@@ -935,9 +1024,15 @@ function Home({ onBegin, onEdit, onNew, onTips }) {
 
         <${Settings} />
 
-        <button onClick=${onTips} className=${cx('mt-6 mx-auto block text-sm text-zinc-400 underline underline-offset-4 min-h-12 px-3 rounded-lg', focusRing)}>
-          iPhone tips
-        </button>
+        <div className="mt-6 flex justify-center gap-2">
+          <button onClick=${onTips} className=${cx('text-sm text-zinc-400 underline underline-offset-4 min-h-12 px-3 rounded-lg', focusRing)}>
+            iPhone tips
+          </button>
+          ${IS_STANDALONE && html`
+            <button onClick=${reloadApp} className=${cx('text-sm text-zinc-400 underline underline-offset-4 min-h-12 px-3 rounded-lg', focusRing)}>
+              Reload app
+            </button>`}
+        </div>
       </main>
     </div>`;
 }
@@ -1150,7 +1245,7 @@ function Session({ onExit }) {
   const digits = done ? null : fmtClock(s.secs);
 
   return html`
-    <div className="phase-root min-h-dvh relative overflow-hidden" style=${{ '--c1': c1, '--c2': c2 }}>
+    <div className="phase-root no-select min-h-dvh relative overflow-hidden" style=${{ '--c1': c1, '--c2': c2 }}>
       <div className="phase-glow absolute inset-0 pointer-events-none" aria-hidden="true"></div>
       <section aria-label="Exercise session" className="relative max-w-xl mx-auto min-h-dvh flex flex-col px-5"
         style=${{ paddingTop: 'calc(env(safe-area-inset-top) + 16px)', paddingBottom: 'calc(env(safe-area-inset-bottom) + 16px)' }}>
