@@ -1440,6 +1440,8 @@ function Settings({ onPhrases }) {
               checked=${!!s.voiceCommands && !!SR} disabled=${!SR} onChange=${v => set('voiceCommands', v)} />
             <${Toggle} label="Keep mic open during sessions" hint="Fixes iOS ignoring voice after the app speaks. Turn off if call-outs sound quieter"
               checked=${!!s.keepMicOpen && !!SR} disabled=${!SR} onChange=${v => set('keepMicOpen', v)} />
+            <${Toggle} label="Re-open mic after speaking" hint=${s.keepMicOpen ? 'Restarts the mic after each clip. Turn off to test whether it’s still needed' : 'Only applies when “Keep mic open” is on'}
+              checked=${!!s.refreshMic && !!SR && !!s.keepMicOpen} disabled=${!SR || !s.keepMicOpen} onChange=${v => set('refreshMic', v)} />
             <${Toggle} label="Show mic diagnostics" hint="Small status line on the session screen, for troubleshooting"
               checked=${!!s.micDebug} onChange=${v => set('micDebug', v)} />
           </div>
