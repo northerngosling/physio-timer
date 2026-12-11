@@ -45,6 +45,7 @@
   .accent-ring { box-shadow: 0 0 0 2px var(--c1); }
   .phase-glow  { background: radial-gradient(70% 50% at 50% 38%, color-mix(in srgb, var(--c1) 24%, transparent), transparent 72%),
                              radial-gradient(60% 40% at 50% 100%, color-mix(in srgb, var(--c2) 14%, transparent), transparent 70%); }
+  .ring-size   { transition: width .35s cubic-bezier(.2, .8, .2, 1); }
   .ring-svg    { filter: drop-shadow(0 0 16px color-mix(in srgb, var(--c1) 55%, transparent)); }
   .stop1 { stop-color: var(--c1); }
   .stop2 { stop-color: var(--c2); }
@@ -62,6 +63,7 @@
   .rise { animation: rise .35s ease-out both; }
   @media (prefers-reduced-motion: reduce) {
     .breathe, .rise { animation: none; }
+    .ring-size { transition: none; }
     .phase-root { transition: none; }
   }
 
@@ -338,6 +340,11 @@ function reloadApp() { location.reload(); }
 function fmtClock(sec) {
   sec = Math.max(0, Math.ceil(sec));
   if (sec < 60) return String(sec);
+  return Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0');
+}
+/** Always minutes and seconds: 0:45, 4:30, 12:05. */
+function fmtMinSec(sec) {
+  sec = Math.max(0, Math.ceil(sec));
   return Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0');
 }
 function spokenTime(sec) {
@@ -864,7 +871,7 @@ const E = {
   getReadySaid: false,
   heardCommand: '',     // last voice command recognised (shown on screen)
   sessionId: 0,         // invalidates async work from a previous session
-  stopConfirmUntil: 0,  // "stop" said once: a second "stop" before this time ends the session
+  stopConfirmUntil: 0,  // "stop" said or tapped once: a second "stop" before this time ends the session
   transcript: '',
   note: '',
   lastSecs: -1,
@@ -892,6 +899,17 @@ function displaySecs() {
   if (E.phase === 'working') return Math.max(0, Math.ceil(ex.hold - elapsedSec()));
   if (E.phase === 'resting') return Math.max(0, Math.ceil(ex.rest - elapsedSec()));
   if (E.phase === 'armed') return ex.hold;
+  return 0;
+}
+/** Seconds left in the whole exercise: the current hold or rest plus every hold and rest still to come.
+    While waiting to start a rep, nothing counts down. */
+function exerciseSecsLeft() {
+  if (!E.routine) return 0;
+  const ex = currentEx();
+  const repsAfter = ex.reps - E.rep;   // reps still to come after the current one
+  if (E.phase === 'working') return Math.max(0, Math.ceil(ex.hold - elapsedSec())) + repsAfter * (ex.hold + ex.rest);
+  if (E.phase === 'resting') return Math.max(0, Math.ceil(ex.rest - elapsedSec())) + repsAfter * ex.hold + Math.max(0, repsAfter - 1) * ex.rest;
+  if (E.phase === 'armed') return (repsAfter + 1) * ex.hold + repsAfter * ex.rest;
   return 0;
 }
 function progress() {
@@ -936,6 +954,7 @@ function buildSnap() {
     stopConfirm: E.stopConfirmUntil > performance.now(),
     wakeOn: !!Wake.lock,
     secs: displaySecs(),
+    exLeft: exerciseSecsLeft(),
   };
 }
 
@@ -1084,18 +1103,26 @@ function onVoiceCommand(cmd) {
   }
   if (cmd === 'resume') { resume(); return; }
   if (cmd === 'skip') { skip(); return; }
-  if (cmd === 'stop') {
-    if (E.stopConfirmUntil > performance.now()) {
-      endSession();
-      Speech.speak(['sessionStopped']);
-      return;
-    }
-    E.stopConfirmUntil = performance.now() + 10000;
-    if (!isPaused()) pause();
-    E.note = 'Say “stop” again to end the session, or “resume” to carry on.';
-    Speech.speak(['stopped']);
-    emit();
+  if (cmd === 'stop') requestStop({ spoken: true });
+}
+
+/** "Stop" (said or tapped). The first one pauses and asks for confirmation; a second one,
+    while still paused, ends the session. Resuming cancels it. Returns true if the session ended. */
+function requestStop({ spoken = false } = {}) {
+  if (E.stopConfirmUntil > performance.now()) {
+    endSession();
+    if (spoken) Speech.speak(['sessionStopped']);
+    return true;
   }
+  E.stopConfirmUntil = Infinity;   // until resume (which clears it) or the second stop
+  if (!isPaused()) pause();
+  E.note = voiceCommandsOn()
+    ? 'Say “stop” again (or tap Stop) to end the session, or “resume” to carry on.'
+    : 'Tap Stop again to end the session, or RESUME to carry on.';
+  // "Stop the session? Say stop again to end, or resume to carry on."
+  Speech.speak(['stopped'], { interrupt: true });
+  emit();
+  return false;
 }
 
 function manualStart() {
@@ -1806,7 +1833,12 @@ const PHASE_COLORS = {
 const RING_R = 96;
 const RING_C = 2 * Math.PI * RING_R;
 
-function Ring({ children }) {
+/* The ring shrinks while the big START / RESUME button is showing, so the session screen
+   always fits the viewport. Its text is sized in container units (cqw), so it scales with it. */
+const RING_FULL = 'min(86vw, 46dvh, 440px)';
+const RING_COMPACT = 'min(70vw, 31dvh, 340px)';
+
+function Ring({ compact = false, children }) {
   const arc = useRef(null);
   useEffect(() => {
     let id;
@@ -1822,7 +1854,8 @@ function Ring({ children }) {
     return () => cancelAnimationFrame(id);
   }, []);
   return html`
-    <div className="relative aspect-square mx-auto" style=${{ width: 'min(86vw, 46dvh, 440px)' }}>
+    <div className="ring-size relative aspect-square mx-auto shrink-0"
+      style=${{ width: compact ? RING_COMPACT : RING_FULL, containerType: 'inline-size' }}>
       <svg viewBox="0 0 220 220" className="ring-svg absolute inset-0 w-full h-full -rotate-90" aria-hidden="true">
         <defs>
           <linearGradient id="ringGrad" x1="0" y1="0" x2="1" y2="1">
@@ -1877,9 +1910,6 @@ function MicDiagnostics({ s }) {
 
 function Session({ onExit }) {
   const s = useSyncExternalStore(engine.subscribe, engine.getSnap);
-  const [stopArmed, setStopArmed] = useState(false);
-  const stopTimer = useRef(0);
-  useEffect(() => () => clearTimeout(stopTimer.current), []);
   // a spoken "stop, stop" ends the session from the engine side – leave the screen too
   useEffect(() => { if (s.phase === 'idle') onExit(); }, [s.phase]);
 
@@ -1887,17 +1917,15 @@ function Session({ onExit }) {
   const [c1, c2] = PHASE_COLORS[colorKey] || PHASE_COLORS.idle;
   const armed = s.phase === 'armed' && !s.paused;
   const done = s.phase === 'done';
+  const bigButton = armed || s.paused;   // START or RESUME is showing: shrink the ring to make room
 
-  const onStop = () => {
-    if (stopArmed || s.stopConfirm) { clearTimeout(stopTimer.current); endSession(); onExit(); return; }
-    setStopArmed(true);
-    stopTimer.current = setTimeout(() => setStopArmed(false), 3000);
-  };
+  // first tap pauses and asks for confirmation (like saying "stop"); the second ends the session
+  const onStop = () => { if (requestStop()) onExit(); };
 
   let label, sub;
-  if (s.paused) { label = 'Paused'; sub = s.commandsOn ? 'Say “resume” or tap below' : 'Tap resume to carry on'; }
-  else if (armed) { label = s.listening ? 'Say “Go”' : s.canListen ? 'Get ready' : 'Ready'; sub = `${s.hold}s hold`; }
-  else if (s.phase === 'working') { label = 'Hold'; sub = `of ${fmtClock(s.hold)}s`; }
+  if (s.paused) { label = 'Paused'; sub = s.stopConfirm ? 'Stop again to end' : s.commandsOn ? 'Say “resume” or tap below' : 'Tap resume to carry on'; }
+  else if (armed) { label = s.listening ? 'Say “Go”' : s.canListen ? 'Get ready' : 'Ready'; sub = `${fmtClock(s.hold)}${s.hold < 60 ? 's' : ''} hold`; }
+  else if (s.phase === 'working') { label = 'Hold'; sub = `of ${fmtClock(s.hold)}${s.hold < 60 ? 's' : ''}`; }
   else if (s.phase === 'resting') { label = 'Rest'; sub = s.rep < s.reps ? `next: rep ${s.rep + 1}` : ''; }
   else if (done) { label = 'Complete'; sub = 'Great work today'; }
 
@@ -1916,12 +1944,12 @@ function Session({ onExit }) {
   else if (active && s.commandsOn) micHint = 'pause · skip · stop';
 
   return html`
-    <div className="phase-root no-select min-h-dvh relative overflow-hidden" style=${{ '--c1': c1, '--c2': c2 }}>
+    <div className="phase-root no-select h-dvh relative overflow-hidden" style=${{ '--c1': c1, '--c2': c2 }}>
       <div className="phase-glow absolute inset-0 pointer-events-none" aria-hidden="true"></div>
-      <section aria-label="Exercise session" className="relative max-w-xl mx-auto min-h-dvh flex flex-col px-5"
+      <section aria-label="Exercise session" className="relative max-w-xl mx-auto h-full flex flex-col px-5"
         style=${{ paddingTop: 'calc(env(safe-area-inset-top) + 16px)', paddingBottom: 'calc(env(safe-area-inset-bottom) + 16px)' }}>
 
-        <header>
+        <header className="shrink-0">
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0">
               <div className="text-xs font-semibold uppercase tracking-[0.2em] text-zinc-400">
@@ -1936,28 +1964,31 @@ function Session({ onExit }) {
             </span>
           </div>
           ${!done && html`
-            <div className="flex items-center justify-between mt-1">
+            <div className="flex items-baseline justify-between gap-3 mt-1">
               <div className="text-lg font-semibold text-zinc-200">Rep <span className="accent-text font-extrabold">${s.rep}</span> of ${s.reps}</div>
+              <div className="text-lg font-semibold text-zinc-200 tabular-nums" aria-label=${`${fmtMinSec(s.exLeft)} left in this exercise`}>
+                ${fmtMinSec(s.exLeft)} <span className="text-sm font-medium text-zinc-400">left</span>
+              </div>
             </div>
             <${RepDots} s=${s} />`}
         </header>
 
         <div role="status" aria-live="polite" className="sr-only">${statusText}</div>
 
-        <div className="flex-1 flex flex-col justify-center py-4">
-          <${Ring}>
-            <div className="flex items-center gap-2 text-sm font-bold uppercase tracking-[0.3em] accent-text">
-              ${armed && s.listening && html`<span className="w-2.5 h-2.5 rounded-full accent-dot breathe"></span>`}
+        <div className="flex-1 min-h-0 flex flex-col justify-center py-3 overflow-hidden">
+          <${Ring} compact=${bigButton}>
+            <div className="flex items-center gap-[0.4em] font-bold uppercase tracking-[0.2em] accent-text" style=${{ fontSize: '6.5cqw' }}>
+              ${armed && s.listening && html`<span className="w-[0.55em] h-[0.55em] rounded-full accent-dot breathe"></span>`}
               ${label}
             </div>
             ${done
-              ? html`<div className="my-2 w-28 h-28 rounded-full accent-bg accent-glow grid place-items-center"><${Icon} name="check" className="w-16 h-16" /></div>`
+              ? html`<div className="my-2 rounded-full accent-bg accent-glow grid place-items-center" style=${{ width: '32cqw', height: '32cqw' }}><${Icon} name="check" className="w-1/2 h-1/2" /></div>`
               : html`<div aria-hidden="true" className="font-rounded font-extrabold tabular-nums leading-none tracking-tight accent-text"
-                  style=${{ fontSize: digits.length > 3 ? 'min(22vw, 12dvh, 120px)' : 'min(34vw, 18dvh, 180px)' }}>${digits}</div>`}
-            <div className="text-sm text-zinc-400 mt-1">${sub}</div>
+                  style=${{ fontSize: digits.length > 3 ? '28cqw' : '42cqw' }}>${digits}</div>`}
+            <div className="font-semibold text-zinc-300 mt-[0.2em] tabular-nums" style=${{ fontSize: '7cqw' }}>${sub}</div>
           <//>
 
-          <div className="min-h-[4.5rem] mt-5 flex flex-col items-center justify-start gap-2 text-center">
+          <div className="mt-4 flex flex-col items-center justify-start gap-2 text-center">
             ${micHint && html`
               <div className=${cx('inline-flex items-center gap-2 px-4 py-2 rounded-full border text-[15px] font-semibold transition',
                 s.listening ? 'border-white/15 bg-white/[0.06] text-white' : 'border-white/5 text-zinc-500')}>
@@ -1975,13 +2006,13 @@ function Session({ onExit }) {
           </div>
         </div>
 
-        <div className="space-y-3">
+        <div className="shrink-0 space-y-3">
           ${armed && html`
-            <button onClick=${manualStart} className=${cx(btnBase, 'accent-bg accent-glow w-full h-28 rounded-[2rem] text-4xl font-black tracking-wide')}>
+            <button onClick=${manualStart} className=${cx(btnBase, 'rise accent-bg accent-glow w-full h-28 rounded-[2rem] text-4xl font-black tracking-wide')}>
               <${Icon} name="play" filled className="w-9 h-9" /> START
             </button>`}
           ${s.paused && html`
-            <button onClick=${resume} className=${cx(btnBase, 'brand-bg brand-glow w-full h-28 rounded-[2rem] text-4xl font-black tracking-wide')}>
+            <button onClick=${resume} className=${cx(btnBase, 'rise brand-bg brand-glow w-full h-28 rounded-[2rem] text-4xl font-black tracking-wide')}>
               <${Icon} name="play" filled className="w-9 h-9" /> RESUME
             </button>`}
           ${done
@@ -1997,8 +2028,8 @@ function Session({ onExit }) {
                 </button>
                 <button onClick=${onStop}
                   className=${cx(btnBase, 'h-20 flex-col gap-1 text-base rounded-3xl border',
-                    stopArmed || s.stopConfirm ? 'bg-rose-500 text-white border-rose-400' : 'bg-rose-500/10 text-rose-300 border-rose-400/25')}>
-                  <${Icon} name=${stopArmed || s.stopConfirm ? 'x' : 'stop'} className="w-7 h-7" /> ${stopArmed || s.stopConfirm ? 'Tap again' : 'Stop'}
+                    s.stopConfirm ? 'bg-rose-500 text-white border-rose-400' : 'bg-rose-500/10 text-rose-300 border-rose-400/25')}>
+                  <${Icon} name=${s.stopConfirm ? 'x' : 'stop'} className="w-7 h-7" /> ${s.stopConfirm ? 'Tap to end' : 'Stop'}
                 </button>
               </div>`}
         </div>
