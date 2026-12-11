@@ -8,12 +8,13 @@
 <title>Physio Timer – audio test</title>
 
 <!-- Home Screen web app -->
+<link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="../icons/icon-180.png">
 <link rel="icon" type="image/png" sizes="192x192" href="../icons/icon-192.png">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Physio test">
-<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 
 <!-- Tailwind CSS v4 (browser build: compiles classes at runtime, incl. ones React adds later) -->
 <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4.3.5" crossorigin></script>
@@ -1906,34 +1907,7 @@ function MicDiagnostics({ s }) {
     </div>`;
 }
 
-/* Height of the session screen, in px. CSS viewport units (100dvh) come out short in some iOS
-   Home Screen apps: with a translucent status bar, by exactly the status bar's height, which left
-   a gap at the bottom. Measure instead, and add that missing strip back when it's detected. */
-function measureAppHeight() {
-  const h = window.innerHeight;
-  if (!IS_STANDALONE) return h;
-  const probe = document.createElement('div');
-  probe.style.cssText = 'position:fixed;top:0;height:env(safe-area-inset-top);visibility:hidden;pointer-events:none';
-  document.body.appendChild(probe);
-  const top = probe.offsetHeight;
-  probe.remove();
-  const full = window.innerHeight > window.innerWidth ? screen.height : screen.width;
-  return top > 0 && Math.abs(h + top - full) <= 2 ? h + top : h;
-}
-function useAppHeight() {
-  const [h, setH] = useState(measureAppHeight);
-  useEffect(() => {
-    const update = () => setH(measureAppHeight());
-    window.addEventListener('resize', update);
-    window.addEventListener('orientationchange', update);
-    const t = setTimeout(update, 300);   // iOS settles the viewport a moment after launch
-    return () => { window.removeEventListener('resize', update); window.removeEventListener('orientationchange', update); clearTimeout(t); };
-  }, []);
-  return h;
-}
-
 function Session({ onExit }) {
-  const appH = useAppHeight();
   const s = useSyncExternalStore(engine.subscribe, engine.getSnap);
   // a spoken "stop, stop" ends the session from the engine side – leave the screen too
   useEffect(() => { if (s.phase === 'idle') onExit(); }, [s.phase]);
@@ -1971,7 +1945,7 @@ function Session({ onExit }) {
   else if (active && s.commandsOn) micHint = 'pause · skip · stop';
 
   return html`
-    <div className="phase-root no-select fixed top-0 inset-x-0 overflow-hidden" style=${{ '--c1': c1, '--c2': c2, height: appH + 'px' }}>
+    <div className="phase-root no-select fixed inset-0 overflow-hidden" style=${{ '--c1': c1, '--c2': c2 }}>
       <div className="phase-glow absolute inset-0 pointer-events-none" aria-hidden="true"></div>
       <section aria-label="Exercise session" className="relative max-w-xl mx-auto h-full flex flex-col px-5"
         style=${{ paddingTop: 'calc(env(safe-area-inset-top) + 16px)', paddingBottom: 'calc(env(safe-area-inset-bottom) + 16px)' }}>
