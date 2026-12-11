@@ -46,8 +46,11 @@
   .accent-ring { box-shadow: 0 0 0 2px var(--c1); }
   .phase-glow  { background: radial-gradient(70% 50% at 50% 38%, color-mix(in srgb, var(--c1) 24%, transparent), transparent 72%),
                              radial-gradient(60% 40% at 50% 100%, color-mix(in srgb, var(--c2) 14%, transparent), transparent 70%); }
-  html[data-size-mode="flowVh"], html[data-size-mode="flowVh"] body, html[data-size-mode="flowVh"] #root { height: 100vh; overflow: hidden; }
-  html[data-size-mode="flowMin"] { min-height: min(100lvh, calc(100% + env(safe-area-inset-top))); }
+  /* iOS 26 bug: a Home Screen app with a translucent status bar gets a viewport one status bar
+     short of the screen, and nothing is drawn below it. A page at least screen-tall makes iOS
+     grow the viewport to the full screen. The 100lvh cap stops a scroll where there's no bug
+     (in a Safari tab the top inset is 0, so this changes nothing). */
+  html { min-height: min(100lvh, calc(100% + env(safe-area-inset-top))); }
   .ring-size   { transition: width .35s cubic-bezier(.2, .8, .2, 1); }
   .ring-svg    { filter: drop-shadow(0 0 16px color-mix(in srgb, var(--c1) 55%, transparent)); }
   .stop1 { stop-color: var(--c1); }
@@ -218,7 +221,7 @@ const DEFAULT_PHRASES = [
   'Home straight. Possibly. Keep going anyway.',
   'You are doing amazing. That is not a script. Well, it is.',
 ];
-const DEFAULT_SETTINGS = { voiceURI: '', rate: 1, volume: 1, countdown: true, announce: 'elapsed', voiceStart: true, voiceCommands: true, keepMicOpen: true, refreshMic: true, micDebug: true, screenDebug: true, heightMode: 'inset', phrases: DEFAULT_PHRASES };
+const DEFAULT_SETTINGS = { voiceURI: '', rate: 1, volume: 1, countdown: true, announce: 'elapsed', voiceStart: true, voiceCommands: true, keepMicOpen: true, refreshMic: true, micDebug: true, phrases: DEFAULT_PHRASES };
 
 function cleanPhrases(list) {
   return (Array.isArray(list) ? list : []).map(s => String(s).trim()).filter(Boolean);
@@ -1472,8 +1475,6 @@ function Settings({ onPhrases }) {
               checked=${!!s.refreshMic && !!SR && !!s.keepMicOpen} disabled=${!SR || !s.keepMicOpen} onChange=${v => set('refreshMic', v)} />
             <${Toggle} label="Show mic diagnostics" hint="Small status line on the session screen, for troubleshooting"
               checked=${!!s.micDebug} onChange=${v => set('micDebug', v)} />
-            <${Toggle} label="Show screen diagnostics" hint="Screen measurements at the top of the session screen. Tap them to try another sizing method"
-              checked=${!!s.screenDebug} onChange=${v => set('screenDebug', v)} />
           </div>
           <button type="button" onClick=${() => { Speech.unlock(); Speech.load().then(() => Speech.speak(Speech.has('testVoice') ? ['testVoice'] : ['tenSeconds'], { interrupt: true })); }}
             className=${cx(btnBase, glass, 'w-full h-14 text-base')}>
@@ -1911,85 +1912,11 @@ function MicDiagnostics({ s }) {
     </div>`;
 }
 
-/* ---- Screen-size test: how tall should the session screen be? ----
-   iOS reports the viewport differently in Safari and in Home Screen apps, so this lets you
-   compare sizing methods on the phone. Tap the diagnostics line to switch method. */
-const HEIGHT_MODES = {
-  inset:  'A · fixed to viewport',
-  lvh:    'B · 100lvh',
-  inner:  'C · innerHeight',
-  screen: 'D · screen height',
-  flowVh:  'E · page 100vh tall',
-  flowMin: 'F · page screen-tall (min)',
-};
-function cssPx(value) {
-  const el = document.createElement('div');
-  el.style.cssText = `position:fixed;top:0;left:0;width:0;visibility:hidden;pointer-events:none;height:${value}`;
-  document.body.appendChild(el);
-  const h = el.getBoundingClientRect().height;
-  el.remove();
-  return Math.round(h);
-}
-function screenInfo() {
-  const portrait = window.innerHeight >= window.innerWidth;
-  return {
-    inner: window.innerHeight,
-    client: document.documentElement.clientHeight,
-    vv: window.visualViewport ? Math.round(window.visualViewport.height) : 0,
-    screen: portrait ? screen.height : screen.width,
-    dvh: cssPx('100dvh'), lvh: cssPx('100lvh'), svh: cssPx('100svh'), vh: cssPx('100vh'),
-    top: cssPx('env(safe-area-inset-top)'), bottom: cssPx('env(safe-area-inset-bottom)'),
-    standalone: navigator.standalone === true ? 'yes' : navigator.standalone === false ? 'no' : '?',
-    display: ['fullscreen', 'standalone', 'minimal-ui', 'browser'].find(m => window.matchMedia(`(display-mode: ${m})`).matches) || '?',
-  };
-}
-function useScreenInfo() {
-  const [info, setInfo] = useState(screenInfo);
-  useEffect(() => {
-    const update = () => setInfo(screenInfo());
-    window.addEventListener('resize', update);
-    const id = setInterval(update, 1000);
-    return () => { window.removeEventListener('resize', update); clearInterval(id); };
-  }, []);
-  return info;
-}
-function sessionRootStyle(mode, info) {
-  if (mode === 'lvh') return { top: 0, left: 0, right: 0, height: '100lvh' };
-  if (mode === 'inner') return { top: 0, left: 0, right: 0, height: info.inner + 'px' };
-  if (mode === 'screen') return { top: 0, left: 0, right: 0, height: info.screen + 'px' };
-  // E and F: the session is part of the page (not pinned), and the page itself is made screen-tall.
-  // Reports say this makes iOS 26 grow its short Home Screen viewport to the full screen.
-  if (mode === 'flowVh') return { position: 'relative', height: '100%' };
-  if (mode === 'flowMin') return { position: 'relative', height: 'min(100lvh, calc(100dvh + env(safe-area-inset-top)))' };
-  return { inset: 0 };
-}
-function ScreenDiagnostics({ info, mode, rootRef }) {
-  const next = () => {
-    const keys = Object.keys(HEIGHT_MODES);
-    store.settings.heightMode = keys[(keys.indexOf(mode) + 1) % keys.length];
-    store.save();
-  };
-  const rootH = rootRef.current ? Math.round(rootRef.current.getBoundingClientRect().height) : 0;
-  return html`
-    <button type="button" onClick=${next}
-      className="absolute left-2 right-2 z-20 rounded-lg bg-black/80 border border-amber-300/40 px-2 py-1 text-left text-[10px] leading-snug font-mono text-amber-200"
-      style=${{ top: 'calc(env(safe-area-inset-top) + 2px)' }}>
-      <div className="font-bold">${HEIGHT_MODES[mode]} → page ${rootH}px (tap to switch)</div>
-      <div>inner ${info.inner} · client ${info.client} · vv ${info.vv} · screen ${info.screen}</div>
-      <div>vh ${info.vh} · dvh ${info.dvh} · lvh ${info.lvh} · svh ${info.svh} · safe ↑${info.top} ↓${info.bottom}</div>
-      <div>standalone ${info.standalone} · display-mode ${info.display}</div>
-    </button>`;
-}
+/* The session screen is part of the page (not pinned to the viewport) and screen-tall: see the
+   html min-height rule for the iOS 26 viewport bug this works around. */
+const SESSION_HEIGHT = 'min(100lvh, calc(100dvh + env(safe-area-inset-top)))';
 
 function Session({ onExit }) {
-  const info = useScreenInfo();
-  const rootRef = useRef(null);
-  useSyncExternalStore(store.subscribe, store.getVersion);   // re-render when the sizing method changes
-  const heightMode = HEIGHT_MODES[store.settings.heightMode] ? store.settings.heightMode : 'inset';
-  useEffect(() => {   // E and F also size the page itself (see the html[data-size-mode] CSS)
-    document.documentElement.dataset.sizeMode = heightMode;
-    return () => { delete document.documentElement.dataset.sizeMode; };
-  }, [heightMode]);
   const s = useSyncExternalStore(engine.subscribe, engine.getSnap);
   // a spoken "stop, stop" ends the session from the engine side – leave the screen too
   useEffect(() => { if (s.phase === 'idle') onExit(); }, [s.phase]);
@@ -2027,11 +1954,10 @@ function Session({ onExit }) {
   else if (active && s.commandsOn) micHint = 'pause · skip · stop';
 
   return html`
-    <div ref=${rootRef} className="phase-root no-select fixed overflow-hidden" style=${{ '--c1': c1, '--c2': c2, ...sessionRootStyle(heightMode, info) }}>
+    <div className="phase-root no-select relative overflow-hidden" style=${{ '--c1': c1, '--c2': c2, height: SESSION_HEIGHT }}>
       <div className="phase-glow absolute inset-0 pointer-events-none" aria-hidden="true"></div>
-      ${store.settings.screenDebug && html`<${ScreenDiagnostics} info=${info} mode=${heightMode} rootRef=${rootRef} />`}
       <section aria-label="Exercise session" className="relative max-w-xl mx-auto h-full flex flex-col px-5"
-        style=${{ paddingTop: 'calc(env(safe-area-inset-top) + 16px)', paddingBottom: 'calc(env(safe-area-inset-bottom) + 16px)' }}>
+        style=${{ paddingTop: 'calc(env(safe-area-inset-top) + 16px)', paddingBottom: 'max(12px, calc(env(safe-area-inset-bottom) - 6px))' }}>
 
         <header className="shrink-0">
           <div className="flex items-start justify-between gap-3">
