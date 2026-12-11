@@ -216,7 +216,7 @@ const DEFAULT_PHRASES = [
   'Home straight. Possibly. Keep going anyway.',
   'You are doing amazing. That is not a script. Well, it is.',
 ];
-const DEFAULT_SETTINGS = { voiceURI: '', rate: 1, volume: 1, countdown: true, announce: 'elapsed', voiceStart: true, voiceCommands: true, keepMicOpen: true, refreshMic: true, micDebug: true, phrases: DEFAULT_PHRASES };
+const DEFAULT_SETTINGS = { voiceURI: '', rate: 1, volume: 1, countdown: true, announce: 'elapsed', voiceStart: true, voiceCommands: true, keepMicOpen: true, refreshMic: true, micDebug: true, screenDebug: true, heightMode: 'inset', phrases: DEFAULT_PHRASES };
 
 function cleanPhrases(list) {
   return (Array.isArray(list) ? list : []).map(s => String(s).trim()).filter(Boolean);
@@ -1470,6 +1470,8 @@ function Settings({ onPhrases }) {
               checked=${!!s.refreshMic && !!SR && !!s.keepMicOpen} disabled=${!SR || !s.keepMicOpen} onChange=${v => set('refreshMic', v)} />
             <${Toggle} label="Show mic diagnostics" hint="Small status line on the session screen, for troubleshooting"
               checked=${!!s.micDebug} onChange=${v => set('micDebug', v)} />
+            <${Toggle} label="Show screen diagnostics" hint="Screen measurements at the top of the session screen. Tap them to try another sizing method"
+              checked=${!!s.screenDebug} onChange=${v => set('screenDebug', v)} />
           </div>
           <button type="button" onClick=${() => { Speech.unlock(); Speech.load().then(() => Speech.speak(Speech.has('testVoice') ? ['testVoice'] : ['tenSeconds'], { interrupt: true })); }}
             className=${cx(btnBase, glass, 'w-full h-14 text-base')}>
@@ -1907,7 +1909,75 @@ function MicDiagnostics({ s }) {
     </div>`;
 }
 
+/* ---- Screen-size test: how tall should the session screen be? ----
+   iOS reports the viewport differently in Safari and in Home Screen apps, so this lets you
+   compare sizing methods on the phone. Tap the diagnostics line to switch method. */
+const HEIGHT_MODES = {
+  inset:  'A · fixed to viewport',
+  lvh:    'B · 100lvh',
+  inner:  'C · innerHeight',
+  screen: 'D · screen height',
+};
+function cssPx(value) {
+  const el = document.createElement('div');
+  el.style.cssText = `position:fixed;top:0;left:0;width:0;visibility:hidden;pointer-events:none;height:${value}`;
+  document.body.appendChild(el);
+  const h = el.getBoundingClientRect().height;
+  el.remove();
+  return Math.round(h);
+}
+function screenInfo() {
+  const portrait = window.innerHeight >= window.innerWidth;
+  return {
+    inner: window.innerHeight,
+    client: document.documentElement.clientHeight,
+    vv: window.visualViewport ? Math.round(window.visualViewport.height) : 0,
+    screen: portrait ? screen.height : screen.width,
+    dvh: cssPx('100dvh'), lvh: cssPx('100lvh'), svh: cssPx('100svh'), vh: cssPx('100vh'),
+    top: cssPx('env(safe-area-inset-top)'), bottom: cssPx('env(safe-area-inset-bottom)'),
+    standalone: navigator.standalone === true ? 'yes' : navigator.standalone === false ? 'no' : '?',
+    display: ['fullscreen', 'standalone', 'minimal-ui', 'browser'].find(m => window.matchMedia(`(display-mode: ${m})`).matches) || '?',
+  };
+}
+function useScreenInfo() {
+  const [info, setInfo] = useState(screenInfo);
+  useEffect(() => {
+    const update = () => setInfo(screenInfo());
+    window.addEventListener('resize', update);
+    const id = setInterval(update, 1000);
+    return () => { window.removeEventListener('resize', update); clearInterval(id); };
+  }, []);
+  return info;
+}
+function sessionRootStyle(mode, info) {
+  if (mode === 'lvh') return { top: 0, left: 0, right: 0, height: '100lvh' };
+  if (mode === 'inner') return { top: 0, left: 0, right: 0, height: info.inner + 'px' };
+  if (mode === 'screen') return { top: 0, left: 0, right: 0, height: info.screen + 'px' };
+  return { inset: 0 };
+}
+function ScreenDiagnostics({ info, mode, rootRef }) {
+  const next = () => {
+    const keys = Object.keys(HEIGHT_MODES);
+    store.settings.heightMode = keys[(keys.indexOf(mode) + 1) % keys.length];
+    store.save();
+  };
+  const rootH = rootRef.current ? Math.round(rootRef.current.getBoundingClientRect().height) : 0;
+  return html`
+    <button type="button" onClick=${next}
+      className="absolute left-2 right-2 z-20 rounded-lg bg-black/80 border border-amber-300/40 px-2 py-1 text-left text-[10px] leading-snug font-mono text-amber-200"
+      style=${{ top: 'calc(env(safe-area-inset-top) + 2px)' }}>
+      <div className="font-bold">${HEIGHT_MODES[mode]} → page ${rootH}px (tap to switch)</div>
+      <div>inner ${info.inner} · client ${info.client} · vv ${info.vv} · screen ${info.screen}</div>
+      <div>vh ${info.vh} · dvh ${info.dvh} · lvh ${info.lvh} · svh ${info.svh} · safe ↑${info.top} ↓${info.bottom}</div>
+      <div>standalone ${info.standalone} · display-mode ${info.display}</div>
+    </button>`;
+}
+
 function Session({ onExit }) {
+  const info = useScreenInfo();
+  const rootRef = useRef(null);
+  useSyncExternalStore(store.subscribe, store.getVersion);   // re-render when the sizing method changes
+  const heightMode = HEIGHT_MODES[store.settings.heightMode] ? store.settings.heightMode : 'inset';
   const s = useSyncExternalStore(engine.subscribe, engine.getSnap);
   // a spoken "stop, stop" ends the session from the engine side – leave the screen too
   useEffect(() => { if (s.phase === 'idle') onExit(); }, [s.phase]);
@@ -1945,8 +2015,9 @@ function Session({ onExit }) {
   else if (active && s.commandsOn) micHint = 'pause · skip · stop';
 
   return html`
-    <div className="phase-root no-select fixed inset-0 overflow-hidden" style=${{ '--c1': c1, '--c2': c2 }}>
+    <div ref=${rootRef} className="phase-root no-select fixed overflow-hidden" style=${{ '--c1': c1, '--c2': c2, ...sessionRootStyle(heightMode, info) }}>
       <div className="phase-glow absolute inset-0 pointer-events-none" aria-hidden="true"></div>
+      ${store.settings.screenDebug && html`<${ScreenDiagnostics} info=${info} mode=${heightMode} rootRef=${rootRef} />`}
       <section aria-label="Exercise session" className="relative max-w-xl mx-auto h-full flex flex-col px-5"
         style=${{ paddingTop: 'calc(env(safe-area-inset-top) + 16px)', paddingBottom: 'calc(env(safe-area-inset-bottom) + 16px)' }}>
 
