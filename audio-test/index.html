@@ -1097,7 +1097,7 @@ function skip() {
 function onVoiceCommand(cmd) {
   if (cmd === 'go') { onGoHeard(); return; }
   if (cmd === 'pause') {
-    pause('Paused. Say “resume” or tap RESUME to carry on.');
+    pause();
     Speech.speak(['paused']);
     return;
   }
@@ -1116,9 +1116,7 @@ function requestStop({ spoken = false } = {}) {
   }
   E.stopConfirmUntil = Infinity;   // until resume (which clears it) or the second stop
   if (!isPaused()) pause();
-  E.note = voiceCommandsOn()
-    ? 'Say “stop” again (or tap Stop) to end the session, or “resume” to carry on.'
-    : 'Tap Stop again to end the session, or RESUME to carry on.';
+  E.note = '';   // the listening label and the "Tap to end" button say what to do
   // "Stop the session? Say stop again to end, or resume to carry on."
   Speech.speak(['stopped'], { interrupt: true });
   emit();
@@ -1923,9 +1921,11 @@ function Session({ onExit }) {
   const onStop = () => { if (requestStop()) onExit(); };
 
   let label, sub;
-  if (s.paused) { label = 'Paused'; sub = s.stopConfirm ? 'Stop again to end' : s.commandsOn ? 'Say “resume” or tap below' : 'Tap resume to carry on'; }
-  else if (armed) { label = s.listening ? 'Say “Go”' : s.canListen ? 'Get ready' : 'Ready'; sub = `${fmtClock(s.hold)}${s.hold < 60 ? 's' : ''} hold`; }
-  else if (s.phase === 'working') { label = 'Hold'; sub = `of ${fmtClock(s.hold)}${s.hold < 60 ? 's' : ''}`; }
+  const holdLen = `${fmtClock(s.hold)}${s.hold < 60 ? 's' : ''}`;
+  // paused: same text under the digits as the phase it paused in
+  if (s.paused) { label = 'Paused'; sub = s.phase === 'working' ? `of ${holdLen}` : s.phase === 'resting' ? (s.rep < s.reps ? `next: rep ${s.rep + 1}` : '') : `${holdLen} hold`; }
+  else if (armed) { label = s.listening ? 'Say “Go”' : s.canListen ? 'Get ready' : 'Ready'; sub = `${holdLen} hold`; }
+  else if (s.phase === 'working') { label = 'Hold'; sub = `of ${holdLen}`; }
   else if (s.phase === 'resting') { label = 'Rest'; sub = s.rep < s.reps ? `next: rep ${s.rep + 1}` : ''; }
   else if (done) { label = 'Complete'; sub = 'Great work today'; }
 
@@ -1936,7 +1936,7 @@ function Session({ onExit }) {
   // what the mic is listening for right now
   const active = s.phase === 'armed' || s.phase === 'working' || s.phase === 'resting';
   let micHint = '', micExtra = '';
-  if (active && s.paused) { if (s.commandsOn) micHint = s.stopConfirm ? 'say STOP again, or RESUME' : 'say RESUME (or stop)'; }
+  if (active && s.paused) { if (s.commandsOn) micHint = 'resume · stop'; }
   else if (armed) {
     if (s.canListen) { micHint = 'say GO'; if (s.commandsOn) micExtra = 'or: skip · stop'; }
     else if (s.commandsOn) micHint = 'say skip or stop';
@@ -1944,7 +1944,7 @@ function Session({ onExit }) {
   else if (active && s.commandsOn) micHint = 'pause · skip · stop';
 
   return html`
-    <div className="phase-root no-select h-dvh relative overflow-hidden" style=${{ '--c1': c1, '--c2': c2 }}>
+    <div className="phase-root no-select fixed inset-0 overflow-hidden" style=${{ '--c1': c1, '--c2': c2 }}>
       <div className="phase-glow absolute inset-0 pointer-events-none" aria-hidden="true"></div>
       <section aria-label="Exercise session" className="relative max-w-xl mx-auto h-full flex flex-col px-5"
         style=${{ paddingTop: 'calc(env(safe-area-inset-top) + 16px)', paddingBottom: 'calc(env(safe-area-inset-bottom) + 16px)' }}>
