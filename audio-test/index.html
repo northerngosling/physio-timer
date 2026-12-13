@@ -97,7 +97,7 @@ if (!window.React || !window.ReactDOM || !window.htm) {
   throw new Error('CDN scripts missing');
 }
 
-const { useState, useEffect, useRef, useSyncExternalStore, useCallback } = React;
+const { useState, useEffect, useLayoutEffect, useRef, useSyncExternalStore, useCallback } = React;
 const html = htm.bind(React.createElement);
 const cx = (...a) => a.filter(Boolean).join(' ');
 
@@ -1293,6 +1293,7 @@ const ICONS = {
   stop: 'M6 6h12v12H6z',
   mic: 'M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM5 11a7 7 0 0 0 14 0M12 18v3',
   edit: 'M4 20h4L19 9l-4-4L4 16zM14 6l4 4',
+  copy: 'M9 9h11v11H9zM15 9V4H4v11h5',
   plus: 'M12 5v14M5 12h14',
   minus: 'M5 12h14',
   trash: 'M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3',
@@ -1484,7 +1485,7 @@ function Settings({ onPhrases }) {
     </section>`;
 }
 
-function RoutineCard({ r, onBegin, onEdit, i }) {
+function RoutineCard({ r, onBegin, onEdit, onDuplicate, i }) {
   const first = r.exercises[0];
   const totalReps = r.exercises.reduce((t, e) => t + e.reps, 0);
   return html`
@@ -1503,6 +1504,10 @@ function RoutineCard({ r, onBegin, onEdit, i }) {
         <button onClick=${() => onBegin(r.id)} aria-label=${'Begin session: ' + r.name}
           className=${cx(btnBase, 'brand-bg brand-glow flex-1 h-14 text-lg')}>
           <${Icon} name="play" filled className="w-5 h-5" /> Begin session
+        </button>
+        <button onClick=${() => onDuplicate(r.id)} aria-label=${'Duplicate ' + r.name}
+          className=${cx(btnBase, 'w-14 h-14 bg-white/5 border border-white/10 text-zinc-200')}>
+          <${Icon} name="copy" className="w-5 h-5" />
         </button>
         <button onClick=${() => onEdit(r.id)} aria-label=${'Edit ' + r.name}
           className=${cx(btnBase, 'w-14 h-14 bg-white/5 border border-white/10 text-zinc-200')}>
@@ -1537,7 +1542,7 @@ function AddToHomeHint() {
     </div>`;
 }
 
-function Home({ onBegin, onEdit, onNew, onTips, onPhrases }) {
+function Home({ onBegin, onEdit, onDuplicate, onNew, onTips, onPhrases }) {
   useSyncExternalStore(store.subscribe, store.getVersion);
   const routines = store.data.routines;
   const warnings = envWarnings();
@@ -1550,7 +1555,6 @@ function Home({ onBegin, onEdit, onNew, onTips, onPhrases }) {
           <span className="w-12 h-12 rounded-2xl brand-bg brand-glow grid place-items-center"><${Icon} name="pulse" className="w-7 h-7" /></span>
           <div>
             <h1 className="text-3xl font-extrabold tracking-tight brand-text leading-none">Physio Timer <span className="text-base align-middle text-amber-300">audio test</span></h1>
-            <p className="text-sm text-zinc-400 mt-1">Voice-guided holds. Say “go”.</p>
           </div>
         </header>
 
@@ -1566,7 +1570,7 @@ function Home({ onBegin, onEdit, onNew, onTips, onPhrases }) {
           <h2 className="text-sm font-semibold uppercase tracking-[0.18em] text-zinc-400">Routines</h2>
         </div>
         <ul className="space-y-4">
-          ${routines.map((r, i) => html`<${RoutineCard} key=${r.id} r=${r} i=${i} onBegin=${onBegin} onEdit=${onEdit} />`)}
+          ${routines.map((r, i) => html`<${RoutineCard} key=${r.id} r=${r} i=${i} onBegin=${onBegin} onEdit=${onEdit} onDuplicate=${onDuplicate} />`)}
           ${routines.length === 0 && html`<li className="text-zinc-400">No routines yet – add one below.</li>`}
         </ul>
         <button onClick=${onNew} className=${cx(btnBase, 'mt-4 w-full h-16 rounded-3xl border-2 border-dashed border-white/15 text-zinc-300 text-lg active:bg-white/5')}>
@@ -1591,12 +1595,27 @@ function Home({ onBegin, onEdit, onNew, onTips, onPhrases }) {
 /* =========================================================================
    Editor screen
    ========================================================================= */
-function Editor({ routineId, onDone }) {
+function Editor({ routineId, copyFromId, onDone }) {
   const existing = routineId ? store.routine(routineId) : null;
-  const [draft, setDraft] = useState(() => existing ? clone(existing)
-    : makeRoutine({ name: 'New routine', exercises: [{ name: 'Exercise 1' }] }));
+  const source = !existing && copyFromId ? store.routine(copyFromId) : null;
+  const [draft, setDraft] = useState(() => {
+    if (existing) return clone(existing);
+    // A duplicate is only a draft until saved, so Cancel abandons it. Fresh ids keep it separate from the original.
+    if (source) return makeRoutine({ name: source.name, exercises: source.exercises.map(e => ({ ...e, id: null })) });
+    return makeRoutine({ name: 'New routine', exercises: [{ name: 'Exercise 1' }] });
+  });
+  const nameRef = useRef(null);
   const lastCardRef = useRef(null);
   const [focusNew, setFocusNew] = useState(false);
+
+  // When duplicating, put the cursor at the end of the name so it can be renamed straight away.
+  useLayoutEffect(() => {
+    const input = nameRef.current;
+    if (!source || !input) return;
+    input.focus({ preventScroll: true });
+    const end = input.value.length;
+    input.setSelectionRange(end, end);
+  }, []);
 
   useEffect(() => {
     if (focusNew && lastCardRef.current) {
@@ -1627,7 +1646,10 @@ function Editor({ routineId, onDone }) {
     const saved = makeRoutine(draft);
     const list = store.data.routines;
     const idx = list.findIndex(r => r.id === saved.id);
-    if (idx >= 0) list[idx] = saved; else list.push(saved);
+    const srcIdx = source ? list.findIndex(r => r.id === source.id) : -1;
+    if (idx >= 0) list[idx] = saved;
+    else if (srcIdx >= 0) list.splice(srcIdx + 1, 0, saved);   // a duplicate sits just below its original
+    else list.push(saved);
     store.save();
     toast('Saved');
     onDone();
@@ -1647,14 +1669,14 @@ function Editor({ routineId, onDone }) {
         style=${{ paddingTop: 'env(safe-area-inset-top)' }}>
         <div className="max-w-xl mx-auto px-3 h-16 flex items-center justify-between">
           <button onClick=${onDone} className=${cx(btnBase, 'h-12 px-4 text-zinc-300')}>Cancel</button>
-          <h1 className="text-lg font-bold">${existing ? 'Edit routine' : 'New routine'}</h1>
+          <h1 className="text-lg font-bold">${existing ? 'Edit routine' : source ? 'Duplicate routine' : 'New routine'}</h1>
           <button onClick=${save} className=${cx(btnBase, 'brand-bg h-11 px-5')}>Save</button>
         </div>
       </header>
 
       <main className="relative max-w-xl mx-auto px-5 pt-6 pb-28">
         <label htmlFor="ed-name" className="block text-xs font-semibold uppercase tracking-wider text-zinc-400 mb-1.5">Routine name</label>
-        <input id="ed-name" type="text" autoComplete="off" value=${draft.name}
+        <input id="ed-name" ref=${nameRef} type="text" autoComplete="off" value=${draft.name}
           onChange=${e => setDraft(d => ({ ...d, name: e.target.value }))} className=${cx(fieldCls, 'text-xl font-semibold')} />
 
         <h2 className="mt-8 mb-3 text-sm font-semibold uppercase tracking-[0.18em] text-zinc-400">Exercises</h2>
@@ -2053,20 +2075,22 @@ function Session({ onExit }) {
 function App() {
   const [screen, setScreen] = useState('home');      // home | editor | session
   const [editId, setEditId] = useState(null);
+  const [copyFromId, setCopyFromId] = useState(null);
   const [editKey, setEditKey] = useState(0);
   const [showTip, setShowTip] = useState(() => !store.data.tipSeen);
 
   useEffect(() => { window.scrollTo(0, 0); }, [screen]);
 
   const begin = useCallback((id) => { if (beginSession(id)) setScreen('session'); }, []);
-  const edit = useCallback((id) => { setEditId(id); setEditKey(k => k + 1); setScreen('editor'); }, []);
+  const edit = useCallback((id) => { setEditId(id); setCopyFromId(null); setEditKey(k => k + 1); setScreen('editor'); }, []);
+  const duplicate = useCallback((id) => { setEditId(null); setCopyFromId(id); setEditKey(k => k + 1); setScreen('editor'); }, []);
   const closeTip = () => { setShowTip(false); store.data.tipSeen = true; store.save(); };
 
   return html`
     <${React.Fragment}>
-      ${screen === 'home' && html`<${Home} onBegin=${begin} onEdit=${edit} onNew=${() => edit(null)} onTips=${() => setShowTip(true)} onPhrases=${() => setScreen('phrases')} />`}
+      ${screen === 'home' && html`<${Home} onBegin=${begin} onEdit=${edit} onDuplicate=${duplicate} onNew=${() => edit(null)} onTips=${() => setShowTip(true)} onPhrases=${() => setScreen('phrases')} />`}
       ${screen === 'phrases' && html`<${PhrasesEditor} onDone=${() => setScreen('home')} />`}
-      ${screen === 'editor' && html`<${Editor} key=${editKey} routineId=${editId} onDone=${() => setScreen('home')} />`}
+      ${screen === 'editor' && html`<${Editor} key=${editKey} routineId=${editId} copyFromId=${copyFromId} onDone=${() => setScreen('home')} />`}
       ${screen === 'session' && html`<${Session} onExit=${() => setScreen('home')} />`}
       ${showTip && html`<${TipSheet} onClose=${closeTip} />`}
       <${Toast} />
