@@ -1306,6 +1306,7 @@ const ICONS = {
   check: 'M5 12.5l4.5 4.5L19 7',
   x: 'M6 6l12 12M18 6L6 18',
   sliders: 'M4 7h10M18 7h2M4 17h4M12 17h8M16 5v4M10 15v4',
+  timer: 'M12 6a7.5 7.5 0 1 0 0 15 7.5 7.5 0 0 0 0-15zM12 13.5V10M9.5 2.5h5M12 2.5V6M18 6.5l1.5 1.5',
   pulse: 'M3 12h4l2-6 4 12 2-6h6',
   speaker: 'M4 9v6h4l5 4V5L8 9zM16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12',
   phone: 'M8 2h8a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zM11 18h2',
@@ -1997,8 +1998,8 @@ function Session({ onExit }) {
           <div className="flex items-baseline gap-4">
             <h1 className="flex-1 min-w-0 text-2xl font-bold leading-tight"><${ScrollText} text=${done ? 'All done' : s.exName} /></h1>
             ${!done && html`
-              <div className="shrink-0 whitespace-nowrap text-lg font-semibold text-zinc-200 tabular-nums" aria-label=${`${fmtMinSec(s.exLeft)} left in this exercise`}>
-                ${fmtMinSec(s.exLeft)} <span className="text-sm font-medium text-zinc-400">left</span>
+              <div role="timer" className="shrink-0 whitespace-nowrap flex items-baseline gap-1.5 text-2xl font-bold leading-tight text-zinc-200 tabular-nums" aria-label=${`${fmtMinSec(s.exLeft)} left in this exercise`}>
+                <${Icon} name="timer" className="w-5 h-5 self-center text-zinc-400" />${fmtMinSec(s.exLeft)}
               </div>`}
           </div>
         </header>
